@@ -3,16 +3,20 @@ import math
 import csv
 import io
 import json
+from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
 from shutil import copyfileobj
 from tempfile import SpooledTemporaryFile, TemporaryDirectory
 from threading import Condition, Event, Lock, Thread
+from time import perf_counter
 
 from flask import Flask, Response, abort, jsonify, request, send_file
+from werkzeug.exceptions import RequestedRangeNotSatisfiable
 
 from .ip_camera import build_rtsp_url, mask_url, validate_stream_url
 from .settings import get_setting, image_root
-from .read_log import logged_read, run_id
+from .read_log import log_video_scan, logged_read, run_id
 from .result_filter import EvidenceRecorder, image_score, plates_only_rows, unique_results
 
 
@@ -25,9 +29,11 @@ def create_app(store=None):
     lock = Lock()
     frame_changed = Condition(lock)
     stop_requested = Event()
+    frame_lock = Lock()          # serialises /api/analyze-frame inference
+    loaded_models = {}           # keys: config, logo, plate, recognizer — set by run()
     state = {"status": "idle", "frame": 0, "total": 0, "error": "", "camera": "", "revision": 0,
              "diagnostic": {}, "filter_stats": {}, "plates_only": True,
-             "hidden_by_plates_only": 0}
+             "hidden_by_plates_only": 0, "video_path": None, "is_file_source": False}
     preview = {"data": None}
 
     def update(**values):
@@ -35,14 +41,28 @@ def create_app(store=None):
             state.update(values)
 
     def run(sources, options, max_seconds, temporary):
+        batch = run_id()
+        update(_job_started=perf_counter())
+        outcome = "error"
+        error_message = ""
         try:
             import cv2
 
             from .capture import stream_source
+            from .config import apply_speed_preset
             from .pipeline import analyze_video
             from .web_models import prepare_models
 
             config, logo, plate, recognizer = prepare_models(options)
+            preset = options.get("speed_preset")
+            file_config = replace(config)
+            if preset == "auto":
+                apply_speed_preset(file_config, "fast")
+            file_config.detector_frame_stride = 4 if preset == "fast" else 1
+            file_config.preview_fps = min(config.preview_fps, 4)
+            playback_config = file_config if any(not is_url for _, _, is_url in sources) else config
+            # Reuse the playback detector settings for interactive frame analysis.
+            loaded_models.update(config=playback_config, logo=logo, plate=plate, recognizer=recognizer)
             update(brand_classes=list(logo.names.values()) if logo is not None else [],
                    plates_only=config.plates_only,
                    hidden_by_plates_only=0)
@@ -84,25 +104,61 @@ def create_app(store=None):
             for index, (camera, source, is_url) in enumerate(sources, 1):
                 if stop_requested.is_set():
                     break
+                source_started = perf_counter()
                 update(camera=camera, source_index=index, source_count=len(sources), frame=0, total=0,
-                       diagnostic={})
+                       diagnostic={}, is_file_source=not is_url,
+                       _scan_started=None if is_url else source_started, _scan_finished=None)
                 if is_url:
                     _, source = stream_source(source, webpage=options.get("source_mode") == "webpage")
-                analyze_video(
-                    source, camera, config.vehicle_weights, logo, plate, recognizer,
-                    config=config, max_seconds=max_seconds,
-                    on_frame=frame_ready, on_event=event_ready, collect_results=False,
-                    should_stop=stop_requested.is_set, on_diagnostic=diagnostic_ready,
-                    realtime=True, recognized_only=not config.keep_low_confidence,
-                    overlay_style=options.get("overlay_style", "anpr"),
-                )
-            with lock:
-                state["status"] = "stopped" if stop_requested.is_set() else "done"
+                is_file = not is_url
+                stats = {}
+                error_type = None
+                try:
+                    analyze_video(
+                        source, camera, config.vehicle_weights, logo, plate, recognizer,
+                        config=file_config if is_file else config, max_seconds=0 if is_file else max_seconds,
+                        on_frame=None if is_file else frame_ready, on_event=event_ready, collect_results=False,
+                        on_progress=(lambda frame, total: update(frame=frame, total=total)) if is_file else None,
+                        should_stop=stop_requested.is_set, on_diagnostic=diagnostic_ready,
+                        on_stats=stats.update if is_file else None,
+                        realtime=not is_file, scan=is_file,
+                        recognized_only=not config.keep_low_confidence,
+                        overlay_style=options.get("overlay_style", "anpr"),
+                    )
+                except Exception as error:
+                    error_type = type(error).__name__
+                    raise
+                finally:
+                    if is_file:
+                        source_finished = perf_counter()
+                        elapsed = source_finished - source_started
+                        with lock:
+                            frames = stats.get("frames", state["frame"])
+                            total = stats.get("total_frames", state["total"])
+                            state.update(frame=frames, total=total, _scan_finished=source_finished)
+                        stopped = stats.get("finish_reason") == "user_stop" or (
+                            not stats and stop_requested.is_set()
+                        )
+                        log_video_scan({
+                            **stats,
+                            "run_id": batch, "source_index": index, "filename": camera.partition(" · ")[2],
+                            "finished_at": datetime.now(timezone.utc).isoformat(),
+                            "status": "error" if error_type else "stopped" if stopped else "done",
+                            "error_type": error_type, "frames": frames, "total_frames": total,
+                            "elapsed_seconds": round(elapsed, 3),
+                            "effective_fps": round(frames / elapsed, 2) if elapsed > 0 else None,
+                            "logo_enabled": logo is not None,
+                            "speed_preset": preset or "custom",
+                            "detector_frame_stride": file_config.detector_frame_stride,
+                        })
+            outcome = "done"
         except Exception as error:
-            update(status="error", error=f"{type(error).__name__}: {error}")
+            error_message = f"{type(error).__name__}: {error}"
         finally:
-            if temporary is not None:
-                temporary.cleanup()
+            with lock:
+                if outcome == "done" and stop_requested.is_set():
+                    outcome = "stopped"
+                state.update(status=outcome, error=error_message, _job_finished=perf_counter())
 
     @app.get("/")
     def index():
@@ -124,7 +180,23 @@ def create_app(store=None):
     @app.get("/api/status")
     def status():
         with lock:
-            return jsonify(dict(state))
+            s = dict(state)
+            s["has_video"] = bool(s.get("video_path") and Path(str(s["video_path"])).is_file())
+            s.pop("video_path", None)  # don't expose filesystem path to client
+            s.pop("_temporary", None)
+        started, finished = s.pop("_job_started", None), s.pop("_job_finished", None)
+        scan_started, scan_finished = s.pop("_scan_started", None), s.pop("_scan_finished", None)
+        now = perf_counter()
+        if started is not None:
+            s["elapsed_seconds"] = round((finished if finished is not None else now) - started, 3)
+        if scan_started is not None and s["frame"]:
+            scan_elapsed = (scan_finished if scan_finished is not None else now) - scan_started
+            if scan_elapsed > 0:
+                fps = s["frame"] / scan_elapsed
+                s["effective_fps"] = round(fps, 2)
+                if scan_finished is None and s["status"] == "running" and s["total"] > s["frame"]:
+                    s["eta_seconds"] = round((s["total"] - s["frame"]) / fps, 1)
+        return jsonify(s)
 
     @app.get("/api/frame")
     def frame():
@@ -137,6 +209,143 @@ def create_app(store=None):
         response = send_file(BytesIO(data), mimetype="image/jpeg")
         response.headers["Cache-Control"] = "no-store"
         return response
+
+    @app.get("/api/video")
+    def serve_video():
+        """Serve the most-recently uploaded video file with HTTP Range support.
+
+        Range requests are required for the HTML5 <video> element to seek.
+        Flask's send_file with conditional=True handles Range automatically
+        when the underlying object supports it (a real filesystem path does).
+        """
+        with lock:
+            path = state.get("video_path")
+        if not path or not Path(path).is_file():
+            abort(404)
+        suffix = Path(path).suffix.lower()
+        mime_map = {".mp4": "video/mp4", ".avi": "video/x-msvideo",
+                    ".mov": "video/quicktime", ".mkv": "video/x-matroska"}
+        mimetype = mime_map.get(suffix, "video/mp4")
+        try:
+            return send_file(path, mimetype=mimetype, conditional=True,
+                             max_age=0, as_attachment=False)
+        except RequestedRangeNotSatisfiable:
+            abort(416)
+
+    @app.get("/api/frame-events")
+    def frame_events():
+        """Return recognition timestamps for seekbar markers.
+
+        Response: {"events": [{"t": seconds, "plate": "...", "event_id": "..."}]}
+        """
+        rows = store.recent()
+        events = [
+            {
+                "t": float(row.get("Xuất hiện (giây)") or 0),
+                "t_end": float(row.get("Kết thúc (giây)") or 0),
+                "plate": row.get("Biển số") or "",
+                "event_id": row["event_id"],
+                "confidence": row.get("confidence_status", "confirmed"),
+            }
+            for row in rows
+            if row.get("Biển số")
+        ]
+        return jsonify(events=events)
+
+    @app.post("/api/analyze-frame")
+    def analyze_frame_route():
+        """Detect vehicles in a single JPEG frame sent by the browser.
+
+        The client captures the current <video> frame via Canvas API and POSTs
+        the raw JPEG bytes here.  We run YOLO predict() (no tracker state) and
+        plate detection, then return an annotated JPEG for the overlay.
+
+        Returns 503 if no model has been loaded yet.
+        Returns 429 if a previous analysis is still running.
+        """
+        import numpy as np
+        import cv2 as _cv2
+        from ultralytics import YOLO as _YOLO
+        from .inference import crop, locate_plate
+        from .roi import draw_roi
+
+        if not loaded_models:
+            abort(503)
+
+        image_data = request.get_data()
+        if not image_data:
+            abort(400)
+
+        nparr = np.frombuffer(image_data, np.uint8)
+        frame = _cv2.imdecode(nparr, _cv2.IMREAD_COLOR)
+        if frame is None:
+            abort(400)
+
+        # Downscale for speed (inference is the bottleneck, not network)
+        h, w = frame.shape[:2]
+        if w > 960:
+            scale = 960 / w
+            frame = _cv2.resize(frame, (960, int(h * scale)))
+
+        if not frame_lock.acquire(blocking=False):
+            abort(429)   # another frame is being analysed right now
+        try:
+            cfg = loaded_models["config"]
+            plate_model = loaded_models.get("plate")
+
+            # Load (or reuse cached) YOLO detector — ultralytics caches by path
+            detector = _YOLO(cfg.vehicle_weights)
+            result = detector.predict(
+                frame,
+                conf=cfg.detector_confidence,
+                classes=list(cfg.vehicle_classes),
+                verbose=False,
+                imgsz=cfg.detector_imgsz,
+                device=cfg.device,
+            )[0]
+
+            image = draw_roi(frame.copy(), cfg.roi)
+            fh, fw = image.shape[:2]
+
+            if result.boxes is not None:
+                for box in result.boxes:
+                    x1, y1, x2, y2 = map(int, box.xyxy[0].tolist())
+                    conf = float(box.conf.item())
+                    cls_name = result.names.get(int(box.cls.item()), "?")
+                    color = (60, 220, 100)
+                    _cv2.rectangle(image, (x1, y1), (x2, y2), color, 2)
+
+                    # Plate detection inside each vehicle crop
+                    if plate_model:
+                        vimg = frame[max(0, y1):min(fh, y2), max(0, x1):min(fw, x2)]
+                        if vimg.size > 0:
+                            plate_result = locate_plate(
+                                plate_model, vimg,
+                                imgsz=cfg.plate_imgsz,
+                                lower_fraction=cfg.plate_lower_fraction,
+                            )
+                            if plate_result:
+                                (px1, py1, px2, py2), _ = plate_result
+                                _cv2.rectangle(
+                                    image,
+                                    (x1 + int(px1), y1 + int(py1)),
+                                    (x1 + int(px2), y1 + int(py2)),
+                                    (0, 180, 255), 2,
+                                )
+
+                    label = f"{cls_name} {conf:.0%}"
+                    label_y = max(y1 - 6, 14)
+                    _cv2.putText(image, label, (x1, label_y),
+                                 _cv2.FONT_HERSHEY_DUPLEX, 0.5, color, 1, _cv2.LINE_AA)
+        finally:
+            frame_lock.release()
+
+        ok, encoded = _cv2.imencode(".jpg", image, [_cv2.IMWRITE_JPEG_QUALITY, 85])
+        if not ok:
+            abort(500)
+        resp = Response(encoded.tobytes(), mimetype="image/jpeg")
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
 
     @app.get("/api/events")
     def events():
@@ -275,7 +484,7 @@ def create_app(store=None):
             except ValueError as error:
                 return jsonify(error=str(error)), 400
         try:
-            max_seconds = float(request.form.get("max_seconds", "60"))
+            max_seconds = float(request.form.get("max_seconds", "60")) if url else 0
             if not math.isfinite(max_seconds) or max_seconds < 0:
                 raise ValueError
         except ValueError:
@@ -285,12 +494,24 @@ def create_app(store=None):
         with lock:
             if state["status"] in {"running", "stopping"}:
                 return jsonify(error="Một video đang được xử lý."), 409
+            # Clean up the previous session's temporary directory now that a new
+            # session is starting and /api/video is about to point elsewhere.
+            old_temporary = state.get("_temporary")
             stop_requested.clear()
             state.update(status="running", frame=0, total=0, error="", revision=0)
+            state.update(_job_started=None, _job_finished=None, _scan_started=None, _scan_finished=None)
             state.update(diagnostic={}, source_index=0, source_count=len(uploads) + bool(url))
             state["result_counts"] = {"confirmed": 0, "low": 0}
             state["filter_stats"] = {}
+            state["video_path"] = None
+            state["is_file_source"] = bool(uploads)
+            state["_temporary"] = None
             preview["data"] = None
+        if old_temporary is not None:
+            try:
+                old_temporary.cleanup()
+            except Exception:
+                pass
         temporary = None
         try:
             sources = []
@@ -303,6 +524,11 @@ def create_app(store=None):
                     source = Path(temporary.name) / f"video{index}{suffix}"
                     uploaded.save(source)
                     sources.append((f"{index} · {uploaded.filename}", source, False))
+                # Persist the first uploaded file for /api/video rewinding.
+                # (multi-file: expose the first; seeking within others is not supported)
+                with lock:
+                    state["video_path"] = str(sources[0][1])
+                    state["_temporary"] = temporary
             if url:
                 sources.append((f"{len(sources) + 1} · {mask_url(url)}", url, True))
             update(camera=sources[0][0])
@@ -311,7 +537,10 @@ def create_app(store=None):
             ).start()
         except Exception as error:
             if temporary is not None:
-                temporary.cleanup()
+                try:
+                    temporary.cleanup()
+                except Exception:
+                    pass
             update(status="error", error=str(error))
             return jsonify(error=str(error)), 400
         return jsonify(status="running"), 202

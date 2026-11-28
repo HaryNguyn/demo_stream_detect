@@ -31,7 +31,7 @@ class PipelineConfig:
     max_recognitions_per_frame: int = 2
     min_vehicle_width: int = 120
     min_plate_width: int = 32
-    min_plate_sharpness: float = 0.0
+    min_plate_sharpness: float = 30.0
     plate_confirm_reads: int = 3
     plate_confirm_score: float = 3.0
     plate_confirm_mean: float = 0.85
@@ -44,6 +44,7 @@ class PipelineConfig:
     ocr_top_k: int = 4
     ocr_threads: int = 4
     ocr_batch_size: int = 8
+    scan_queue_size: int = 4   # Decode-to-inference buffer depth when scan=True
     min_image_quality: float = 0.5
     min_evidence_detection: float = 0.6
     min_evidence_ocr: float = 0.85
@@ -63,7 +64,10 @@ class PipelineConfig:
     quality_target_height: float = 32
     quality_target_sharpness: float = 150
     quality_edge_margin: float = 2
-    quality_expected_ratios: list[float] = field(default_factory=lambda: [1.4, 4.5])
+    # Tỉ lệ W/H chuẩn biển VN: ô tô 34×14=2.43, xe máy 2 hàng 22×8=2.75,
+    # xe máy 1 hàng 21×14.5=1.45, xe tải 52×11=4.73.
+    # [2.0, 3.5] cho điểm biển thật cao hơn và loại hình vuông/dọc tốt hơn.
+    quality_expected_ratios: list[float] = field(default_factory=lambda: [2.0, 3.5])
 
     def __post_init__(self):
         self.device = str(self.device)
@@ -80,7 +84,7 @@ class PipelineConfig:
             raise ValueError("ocr_engine phải là cct, crnn hoặc none.")
         for name in ("detector_imgsz", "max_recognitions_per_frame", "plate_confirm_reads",
                      "plate_imgsz", "plate_full_scan_interval", "ocr_top_k", "ocr_threads", "ocr_batch_size",
-                     "type_confirm_reads", "brand_confirm_reads", "detector_frame_stride"):
+                     "type_confirm_reads", "brand_confirm_reads", "detector_frame_stride", "scan_queue_size"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ValueError(f"{name} phải là số nguyên >= 1.")
@@ -145,7 +149,7 @@ SPEED_PRESETS = {
     "fast": {
         "detector_imgsz": 416, "sample_interval_seconds": 0.8,
         "max_recognitions_per_frame": 2, "ocr_top_k": 2, "plate_imgsz": 320,
-        "detector_frame_stride": 2, "preview_fps": 12,
+        "detector_frame_stride": 2, "preview_fps": 12, "scan_queue_size": 8,
     },
     "balanced": {
         "detector_imgsz": 512, "sample_interval_seconds": 0.6,

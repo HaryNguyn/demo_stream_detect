@@ -68,7 +68,7 @@ def locate_plate(model, image, previous=None, *, imgsz=320, lower_fraction=1.0,
         x1, y1, x2, y2 = region
         if x2 <= x1 or y2 <= y1:
             continue
-        box = best_box(model, image[y1:y2, x1:x2], .35, imgsz=imgsz)
+        box = best_box(model, image[y1:y2, x1:x2], .50, imgsz=imgsz)
         if box is not None:
             px1, py1, px2, py2 = box.xyxy[0].tolist()
             if region != (0, 0, width, height) and min(
@@ -113,7 +113,7 @@ def add_vehicle_sample(vehicle, image, confidence, area, frame_area, frame_idx):
 def recognize_vehicle(
     vehicle, image, logo_model, plate_model, recognizer,
     frame_idx=0, vehicle_conf=0.0, bbox_area=0.0, frame_area=1.0,
-    min_plate_width=0, min_plate_sharpness=0.0,
+    min_plate_width=0, min_plate_sharpness=30.0,
     plate_imgsz=320, plate_lower_fraction=1.0, plate_reuse_padding=0.3,
     plate_full_scan_interval=5, ocr_top_k=4, pending_ocr=None,
     quality_options=None,
@@ -151,16 +151,20 @@ def recognize_vehicle(
         return diagnostic
     height, width = image.shape[:2]
     (px1, py1, px2, py2), plate_conf = plate
-    vehicle.plate_box = (
-        max(0.0, min(1.0, px1 / width)), max(0.0, min(1.0, py1 / height)),
-        max(0.0, min(1.0, px2 / width)), max(0.0, min(1.0, py2 / height)),
-    )
-    vehicle.plate_detection_score = plate_conf
     plate_image = crop(image, (px1, py1, px2, py2))
     if plate_image.size:
         assessment = plate_quality(
             plate_image, plate_conf, (px1, py1, px2, py2), image.shape, **(quality_options or {}),
         )
+        if not assessment["aspect_ok"]:
+            vehicle.reject("plate_bad_aspect")
+            diagnostic.update(status="Tỷ lệ khung không phù hợp với biển số")
+            return diagnostic
+        vehicle.plate_box = (
+            max(0.0, min(1.0, px1 / width)), max(0.0, min(1.0, py1 / height)),
+            max(0.0, min(1.0, px2 / width)), max(0.0, min(1.0, py2 / height)),
+        )
+        vehicle.plate_detection_score = plate_conf
         plate_sample = None
         score = assessment["quality_score"]
         if vehicle.keeps_sample("plate", score):

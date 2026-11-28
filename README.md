@@ -31,7 +31,7 @@ Tất cả trọng số nằm trong `models/`:
 | `ocr_model.onnx` + YAML | OCR biển Việt Nam (mặc định) |
 | `logo.pt` | Nhận diện 26 hãng xe |
 
-Web mặc định dùng `ocr_model.onnx` (OCR Việt Nam fine-tuned), `best_stripped.onnx` và
+Web mặc định dùng `ocr_model.onnx` cùng cấu hình ký tự `ocr_model.yaml`, `best_stripped.onnx` và
 `logo.pt` 26 hãng; UI không còn lựa chọn OCR CCT cũ. Chế độ YAML dùng `configs/vietnam-ocr.yaml`.
 `configs/baseline.yaml` vẫn dùng được cho pipeline baseline. Giữ bộ nhãn đã duyệt và báo cáo
 trong `data/`, `runtime/evaluation/`, `docs/`.

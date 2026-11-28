@@ -12,14 +12,15 @@ from .capture import open_capture
 from .config import PipelineConfig
 from .inference import draw_anpr_preview, draw_recognition
 from .session import RecognitionSession
-from .playback import PlaybackProgress, realtime_frames
+from .playback import PlaybackProgress, realtime_frames, scan_frames
 from .roi import draw_roi
 
 
 def analyze_video(path, camera, vehicle_weights, logo_model=None, plate_model=None,
                   recognizer=None, on_frame=None, on_event=None, max_seconds=0,
                   collect_results=True, on_diagnostic=None, *, config=None, source_id=None, on_stats=None,
-                  should_stop=None, realtime=False, recognized_only=False, overlay_style="vehicle"):
+                  should_stop=None, realtime=False, scan=False, recognized_only=False, overlay_style="vehicle",
+                  on_progress=None):
     if not math.isfinite(max_seconds) or max_seconds < 0:
         raise ValueError("max_seconds phải không âm và hữu hạn.")
     config = config or PipelineConfig(vehicle_weights=vehicle_weights)
@@ -110,22 +111,49 @@ def analyze_video(path, camera, vehicle_weights, logo_model=None, plate_model=No
             index = progress.frames_read
             stopped = bool(should_stop and should_stop())
         else:
-            while not max_seconds or index / fps < max_seconds:
-                if should_stop and should_stop():
-                    stopped = True
-                    break
-                ok, frame = capture.read()
-                if not ok:
-                    break
-                last_frame = frame
-                if index % config.detector_frame_stride == 0:
-                    publish(session.feed(frame, index / fps))
-                    analyzed_frames += 1
-                if on_frame and index % 10 == 0:
-                    on_frame(index + 1, total, draw_recognition(session.last_result, session.tracks, config.roi))
-                if on_diagnostic and index % 10 == 0:
-                    emit_diagnostics()
-                index += 1
+            # --- scan mode: dedicated decode thread + inference on caller thread ---
+            if scan:
+                progress = PlaybackProgress()
+                next_preview = -math.inf
+
+                with closing(scan_frames(
+                    capture, fps, total, max_seconds, should_stop,
+                    frame_stride=config.detector_frame_stride,
+                    queue_size=config.scan_queue_size,
+                    progress=progress,
+                )) as frames:
+                    for frame_index, frame in frames:
+                        last_frame = frame
+                        publish(session.feed(frame, frame_index / fps))
+                        analyzed_frames += 1
+                        if monotonic() >= next_preview:
+                            next_preview = monotonic() + 1.0 / config.preview_fps
+                            if on_progress:
+                                on_progress(frame_index + 1, total)
+                            if on_frame:
+                                on_frame(frame_index + 1, total,
+                                         draw_recognition(session.last_result, session.tracks, config.roi))
+                            emit_diagnostics()
+                index = progress.frames_read
+                stopped = bool(should_stop and should_stop())
+            # --- legacy sequential mode ---
+            else:
+                while not max_seconds or index / fps < max_seconds:
+                    if should_stop and should_stop():
+                        stopped = True
+                        break
+                    ok, frame = capture.read()
+                    if not ok:
+                        break
+                    last_frame = frame
+                    if index % config.detector_frame_stride == 0:
+                        publish(session.feed(frame, index / fps))
+                        analyzed_frames += 1
+                    if on_frame and index % 10 == 0:
+                        on_frame(index + 1, total, draw_recognition(session.last_result, session.tracks, config.roi))
+                    if on_diagnostic and index % 10 == 0:
+                        emit_diagnostics()
+                    index += 1
         if index == 0 and not stopped:
             detail = capture.error_text() if hasattr(capture, "error_text") else ""
             raise ValueError(f"Video không có khung hình đọc được. {detail}")
@@ -136,8 +164,12 @@ def analyze_video(path, camera, vehicle_weights, logo_model=None, plate_model=No
         if on_stats:
             stats = {
                 "frames": index, "source_fps": fps, "content_seconds": index / fps,
-                "analyzed_frames": analyzed_frames,
-                "unprocessed_eligible_frames": progress.frames_eligible - analyzed_frames if realtime else 0,
+                "analyzed_frames": analyzed_frames, "total_frames": total,
+                "finish_reason": reason,
+                "unprocessed_eligible_frames": (
+                    progress.frames_eligible - analyzed_frames
+                    if realtime or scan else 0
+                ),
             }
             shape = getattr(last_frame, "shape", None)
             if shape is not None and len(shape) >= 2:

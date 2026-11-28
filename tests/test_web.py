@@ -1,6 +1,7 @@
 """Local Flask API, browser UI, and application settings."""
 
 import csv
+import json
 import os
 import tempfile
 import unittest
@@ -92,6 +93,14 @@ class LocalWebTests(unittest.TestCase):
             temporary = thread.call_args.kwargs["args"][-1]
             self.addCleanup(temporary.cleanup)
             self.assertEqual((Path(temporary.name) / "video1.mp4").read_bytes(), b"video")
+            with self.client.get("/api/status") as status:
+                self.assertEqual(status.status_code, 200)
+                self.assertTrue(status.json["has_video"])
+                self.assertNotIn("_temporary", status.json)
+            with self.client.get("/api/video", headers={"Range": "bytes=1-3"}) as playback:
+                self.assertEqual(playback.status_code, 206)
+                self.assertEqual(playback.headers["Content-Range"], "bytes 1-3/5")
+                self.assertEqual(playback.data, b"ide")
             self.assertEqual(self.client.post("/api/analyze", data={"url": "rtsp://test"}).status_code, 409)
             self.assertEqual(self.client.post("/api/stop").json["status"], "stopping")
             self.assertEqual(self.client.post("/api/stop").json["status"], "stopping")
@@ -99,6 +108,81 @@ class LocalWebTests(unittest.TestCase):
 
     def test_stop_when_idle(self):
         self.assertEqual(self.client.post("/api/stop").json["status"], "idle")
+
+    def test_duration_limit_applies_only_to_stream_with_either_upload_speed(self):
+        for preset, stride, size in (("custom", 1, 640), ("auto", 1, 416), ("fast", 4, 640)):
+            with self.subTest(preset=preset):
+                with patch("vehicle_ai.web.Thread") as thread:
+                    response = self.client.post("/api/analyze", data={
+                        "video": [(BytesIO(b"a"), "a.mp4"), (BytesIO(b"b"), "b.mp4")],
+                        "url": "https://example.test/live",
+                        "max_seconds": "5",
+                        "speed_preset": preset,
+                    })
+                self.assertEqual(response.status_code, 202)
+                worker = thread.call_args.kwargs
+                self.addCleanup(worker["args"][-1].cleanup)
+                config = PipelineConfig(vehicle_weights="v", detector_frame_stride=2)
+                with (
+                    patch("vehicle_ai.web_models.prepare_models", return_value=(config, None, None, None)),
+                    patch("vehicle_ai.capture.stream_source", return_value=("test", "test")),
+                    patch("vehicle_ai.pipeline.analyze_video") as analyze,
+                    patch("vehicle_ai.web.log_video_scan"),
+                ):
+                    worker["target"](*worker["args"])
+                runs = [call.kwargs for call in analyze.call_args_list]
+                self.assertEqual(
+                    [(run["max_seconds"], run["scan"], run["config"].detector_frame_stride,
+                      run["config"].detector_imgsz) for run in runs],
+                    [(0, True, stride, size), (0, True, stride, size), (5, False, 2, 640)],
+                )
+                self.assertEqual(self.client.get("/api/status").json["status"], "done")
+
+    def test_video_timing_reports_progress_and_persists_final_stats(self):
+        with patch("vehicle_ai.web.Thread") as thread:
+            response = self.client.post("/api/analyze", data={
+                "video": (BytesIO(b"video"), "sample.mp4"),
+            })
+        self.assertEqual(response.status_code, 202)
+        worker = thread.call_args.kwargs
+        self.addCleanup(worker["args"][-1].cleanup)
+        config = PipelineConfig(vehicle_weights="v")
+        now = 100.0
+
+        def analyze(*args, **kwargs):
+            nonlocal now
+            now = 102.0
+            self.assertIsNone(kwargs["on_frame"])
+            kwargs["on_progress"](20, 60)
+            status = self.client.get("/api/status").json
+            self.assertEqual(status["elapsed_seconds"], 2.0)
+            self.assertEqual(status["effective_fps"], 10.0)
+            self.assertEqual(status["eta_seconds"], 4.0)
+            now = 106.0
+            kwargs["on_stats"]({"frames": 60, "total_frames": 60, "analyzed_frames": 60,
+                                "source_fps": 30.0, "finish_reason": "end_of_source"})
+
+        with (
+            patch("vehicle_ai.web_models.prepare_models", return_value=(config, None, None, None)),
+            patch("vehicle_ai.pipeline.analyze_video", side_effect=analyze),
+            patch("vehicle_ai.web.perf_counter", side_effect=lambda: now),
+            patch("vehicle_ai.read_log.project_dir", return_value=self.root),
+        ):
+            worker["target"](*worker["args"])
+            now = 120.0
+            status = self.client.get("/api/status").json
+        self.assertEqual(status["status"], "done")
+        self.assertEqual(status["elapsed_seconds"], 6.0)
+        self.assertEqual(status["effective_fps"], 10.0)
+        self.assertNotIn("eta_seconds", status)
+        log = self.root / "runtime" / "read_logs" / "video_scans.jsonl"
+        record = json.loads(log.read_text(encoding="utf-8"))
+        self.assertEqual(record["filename"], "sample.mp4")
+        self.assertEqual(record["status"], "done")
+        self.assertEqual(record["elapsed_seconds"], 6.0)
+        self.assertEqual(record["effective_fps"], 10.0)
+        self.assertEqual(record["analyzed_frames"], 60)
+        self.assertFalse(record["logo_enabled"])
 
     def test_multiple_sources_and_model_settings(self):
         with patch("vehicle_ai.web.Thread") as thread:

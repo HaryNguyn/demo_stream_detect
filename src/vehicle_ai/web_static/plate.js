@@ -20,6 +20,13 @@ const node = (tag, text, className) => {
 const badge = (text) => node("span", text, "badge");
 const meta = (label, value) => node("span", `${label}: ${value}`, "metric");
 
+function imageDownload(label, url, filename) {
+  const link = node("a", label, "action");
+  link.href = url;
+  link.download = filename;
+  return link;
+}
+
 const syncMode = () => {
   const yaml = $("#plate-mode").value === "yaml";
   $("#plate-yaml").hidden = !yaml;
@@ -319,6 +326,10 @@ function renderQueue() {
     if (item.result?.input_route) {
       prediction.append(node("div", item.result.input_route === "crop" ? "OCR ảnh cắt" : "Detect + OCR", "metric"));
     }
+    if (item.result?.detector_sizes) {
+      const region = item.result.detector_region === "lane" ? "Vùng làn" : "Toàn ảnh";
+      prediction.append(node("div", `${region} · ${item.result.detector_sizes.join(" → ")} px`, "metric"));
+    }
     prediction.append(node("strong", item.predicted?.plate || "—"));
     if (item.predicted?.detectionScore != null) {
       prediction.append(node("div", `Detect biển ${percent.format(item.predicted.detectionScore)}`, "metric"));
@@ -339,6 +350,12 @@ function renderQueue() {
     expected.append(input);
 
     const status = classify(item, "plate");
+    if (status === "unread" || status === "wrong") {
+      photo.append(imageDownload("Tải ảnh gốc", tableUrls.get(item), item.file.name));
+      if (item.predicted?.crop && item.result?.input_route === "scene") {
+        crop.append(imageDownload("Tải vùng detect", item.predicted.crop, `${item.file.name}-detect.jpg`));
+      }
+    }
     const statusCell = node("td", labels[status], `queue-status queue-status-${status}`);
     statusCell.title = item.error || "";
     if (status === "unlabeled") statusCell.textContent = "Đọc được · thiếu nhãn";
@@ -415,6 +432,7 @@ function renderResult(item, result, regenerated = false) {
   originalImage.alt = `Ảnh gốc ${item.name}`;
   originalImage.loading = "lazy";
   original.append(originalImage);
+  original.append(imageDownload("Tải ảnh gốc", previewUrl, item.file.name));
   previews.append(original);
 
   if (result.annotated) {
@@ -425,6 +443,7 @@ function renderResult(item, result, regenerated = false) {
     annotatedImage.alt = `Ảnh đã nhận diện ${item.name}`;
     annotatedImage.loading = "lazy";
     annotated.append(annotatedImage);
+    annotated.append(imageDownload("Tải ảnh đánh dấu", annotatedImage.src, `${item.file.name}-detect-toan-canh.jpg`));
     previews.append(annotated);
   }
   section.append(previews);
@@ -527,7 +546,11 @@ async function recognizeQueue(event) {
     return;
   }
 
-  const fields = [...new FormData(event.currentTarget)];
+  const form = new FormData(event.currentTarget);
+  if (form.get("ocr_effort") === "auto") {
+    form.set("ocr_effort", queue.length >= 1000 ? "fast" : "full");
+  }
+  const fields = [...form];
   stopRequested = false;
   setBusy(true);
   $("#error").textContent = "";
@@ -570,7 +593,7 @@ async function recognizeQueue(event) {
             item.status = "done";
           }
           received += 1;
-          if (performance.now() >= nextRefresh || received === 1) {
+          if (performance.now() >= nextRefresh) {
             updateQueueSummary();
             nextRefresh = performance.now() + 500;
           }

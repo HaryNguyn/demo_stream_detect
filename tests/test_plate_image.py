@@ -140,17 +140,39 @@ class PlateImageTests(unittest.TestCase):
                 self.assertEqual(load.call_args.kwargs["ocr_only"], expected == "crop")
 
     def test_normalize_options_rejects_bad_numbers(self):
+        self.assertEqual(normalize_options({})["plate_imgsz"], "auto")
         self.assertEqual(normalize_options({})["mode"], "manual")
         with self.assertRaises(ValueError):
             normalize_options({"vehicle_conf": "1.5"})
         with self.assertRaises(ValueError):
             normalize_options({"detector_imgsz": "0"})
 
+    def test_auto_size_retries_at_other_resolution_but_fixed_size_does_not(self):
+        models = {"config": PipelineConfig(vehicle_weights="test"), "plate": Mock(), "recognizer": None}
+        image = np.zeros((120, 1350, 3), np.uint8)
+        for value, expected_sizes in [("auto", [960, 640]), ("640", [640])]:
+            with patch("vehicle_ai.plate_image._full_image_plates", return_value=[]) as scan:
+                options = normalize_options({"plate_imgsz": value, "input_kind": "scene"})
+                result = analyze_image(image, models, options, preview="none")
+                self.assertEqual([call.args[2]["plate_imgsz"] for call in scan.call_args_list], expected_sizes)
+                self.assertEqual(result["detector_sizes"], expected_sizes)
+
     def test_ocr_plate_prefers_best_variant(self):
         result = _ocr_plate(_VariantRecognizer(), np.zeros((40, 140, 3), np.uint8))
         self.assertTrue(result["accepted"])
         self.assertEqual(result["text"], "29A12345")
         self.assertAlmostEqual(result["score"], 0.99)
+
+    def test_fast_ocr_limits_retries_for_landscape_plates(self):
+        class CountingRecognizer(_VariantRecognizer):
+            def predict_batch(self, images):
+                sizes.append(len(images))
+                return super().predict_batch(images)
+
+        sizes = []
+        result = _ocr_plate(CountingRecognizer(), np.zeros((40, 140, 3), np.uint8), fast=True)
+        self.assertEqual(sizes, [1, 2])
+        self.assertEqual(result["text"], "29A12345")
 
     def test_ocr_plate_avoids_fallback_for_clear_read(self):
         recognizer = Mock(spec=_Recognizer)
@@ -185,7 +207,7 @@ class PlateImageTests(unittest.TestCase):
             _Result([_Box([40, 20, 100, 40], 0.95, 0)] if image.shape[1] > image.shape[0] else [])
         ]
         found = _full_image_plates(detector, np.zeros((200, 100, 3), np.uint8), normalize_options({}))
-        self.assertEqual(found, [((20, 100, 40, 160), 0.95)])
+        self.assertEqual(found, [((20, 100, 40, 160), 0.95, cv2.ROTATE_90_CLOCKWISE)])
 
     def test_decode_image_caps_large_inputs(self):
         image = np.zeros((3000, 4000, 3), np.uint8)
@@ -202,7 +224,7 @@ class PlateImageTests(unittest.TestCase):
             "config": config, "detector": _Detector(), "logo": _Logo(),
             "plate": _Plate(), "recognizer": _Recognizer(),
         }
-        result = analyze_image(np.zeros((200, 240, 3), np.uint8), models, normalize_options({}))
+        result = analyze_image(self.sharp_scene(), models, normalize_options({}))
         self.assertEqual(result["summary"], {"vehicles": 0, "plates_detected": 1, "plates_accepted": 1})
         vehicle = result["vehicles"][0]
         self.assertEqual(vehicle["vehicle_type"], "")
@@ -220,7 +242,7 @@ class PlateImageTests(unittest.TestCase):
             "plate": plate, "recognizer": _Recognizer(),
         }
 
-        result = analyze_image(np.zeros((200, 240, 3), np.uint8), models, normalize_options({}))
+        result = analyze_image(self.sharp_scene(), models, normalize_options({}))
 
         self.assertEqual(result["summary"], {"vehicles": 0, "plates_detected": 1, "plates_accepted": 1})
         self.assertEqual(result["vehicles"][0]["vehicle_type"], "")
@@ -233,7 +255,7 @@ class PlateImageTests(unittest.TestCase):
             "plate": _Plate(), "recognizer": _Recognizer(),
         }
 
-        result = analyze_image(np.zeros((240, 240, 3), np.uint8), models, normalize_options({}))
+        result = analyze_image(self.sharp_scene(), models, normalize_options({}))
 
         self.assertEqual(result["summary"], {"vehicles": 0, "plates_detected": 1, "plates_accepted": 1})
         vehicle = result["vehicles"][0]
@@ -247,7 +269,7 @@ class PlateImageTests(unittest.TestCase):
             "plate": _RiderPlate(), "recognizer": _Recognizer(),
         }
 
-        result = analyze_image(np.zeros((240, 240, 3), np.uint8), models, normalize_options({}))
+        result = analyze_image(self.sharp_scene(), models, normalize_options({}))
 
         self.assertEqual(result["summary"], {"vehicles": 0, "plates_detected": 1, "plates_accepted": 1})
         vehicle = result["vehicles"][0]
@@ -265,6 +287,24 @@ class PlateImageTests(unittest.TestCase):
         result = analyze_image(np.zeros((240, 240, 3), np.uint8), models, normalize_options({}))
 
         self.assertEqual(result["summary"], {"vehicles": 0, "plates_detected": 0, "plates_accepted": 0})
+
+    @staticmethod
+    def sharp_scene():
+        image = np.zeros((240, 240, 3), np.uint8)
+        image[:, ::4] = 255
+        return image
+
+    def test_rejected_detections_do_not_reach_ocr(self):
+        models = {"config": PipelineConfig(vehicle_weights="test"), "plate": _Plate(), "recognizer": Mock()}
+        for image, box, detected in [
+            (self.sharp_scene(), (10, 10, 30, 80), 0),
+            (np.zeros((150, 150, 3), np.uint8), (10, 10, 120, 50), 1),
+        ]:
+            with patch("vehicle_ai.plate_image._full_image_plates", return_value=[(box, .9, None)]):
+                result = analyze_image(image, models, normalize_options({}), preview="none")
+            self.assertEqual(result["summary"]["plates_detected"], detected)
+            self.assertEqual(result["summary"]["plates_accepted"], 0)
+            self.assertFalse(models["recognizer"].mock_calls)
 
 
 class PlateWebTests(unittest.TestCase):

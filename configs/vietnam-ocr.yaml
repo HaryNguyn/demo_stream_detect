@@ -5,7 +5,7 @@ plate_weights: ../models/best_stripped.onnx
 ocr_engine: cct
 ocr_weights: ../models/ocr_model.onnx
 ocr_config: ../models/ocr_model.yaml
-model_version: vietnam-ocr-logo26-vnocr2-plate640-001
+model_version: vietnam-ocr-logo26-ocr384bbbd2-plate640-001
 device: cpu
 vehicle_classes:
   2: Ô tô con
@@ -22,7 +22,7 @@ max_recognitions_per_frame: 2
 min_vehicle_width: 120
 min_plate_width: 32
 # 0 disables sharpness filtering; tune for the camera resolution.
-min_plate_sharpness: 0
+min_plate_sharpness: 30.0
 plate_confirm_reads: 3
 plate_confirm_score: 3.0
 plate_confirm_mean: 0.85
@@ -56,4 +56,4 @@ quality_target_width: 100
 quality_target_height: 32
 quality_target_sharpness: 150
 quality_edge_margin: 2
-quality_expected_ratios: [1.4, 4.5]
+quality_expected_ratios: [2.0, 3.5]

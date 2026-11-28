@@ -1,4 +1,4 @@
-"""Per-run image latency records shared by the web UI and the image benchmark."""
+"""Structured timing logs for image recognition and uploaded video scans."""
 from contextvars import ContextVar
 from datetime import datetime, timezone
 import json
@@ -7,6 +7,8 @@ from pathlib import Path
 from threading import Lock
 from time import perf_counter
 from uuid import UUID, uuid4
+
+from .settings import project_dir
 
 
 _active = ContextVar("image_stage_times", default=None)
@@ -18,6 +20,20 @@ def run_id(value=None):
         return str(UUID(str(value)))
     except ValueError:
         return str(uuid4())
+
+
+def _append_timing(path, record):
+    try:
+        with _write_lock:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(record, ensure_ascii=False) + "\n")
+    except OSError:
+        logging.getLogger(__name__).exception("Cannot append timing to %s", path)
+
+
+def log_video_scan(record):
+    _append_timing(project_dir() / "runtime" / "read_logs" / "video_scans.jsonl", record)
 
 
 def timed_stage(name, function, *args, **kwargs):
@@ -52,11 +68,4 @@ def logged_read(batch, filename, recognize, *, input_kind="auto"):
         _active.reset(token)
         record["elapsed_ms"] = round((perf_counter() - started) * 1000, 2)
         record["stages"] = {k: {**v, "ms": round(v["ms"], 2)} for k, v in stages.items()}
-        path = Path("runtime/read_logs") / f"{batch}.jsonl"
-        try:
-            with _write_lock:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                with path.open("a", encoding="utf-8") as stream:
-                    stream.write(json.dumps(record, ensure_ascii=False) + "\n")
-        except OSError:
-            logging.getLogger(__name__).exception("Cannot append image timing to %s", path)
+        _append_timing(Path("runtime/read_logs") / f"{batch}.jsonl", record)

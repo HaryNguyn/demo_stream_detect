@@ -29,10 +29,12 @@
         <select name="input_kind">
           <option value="auto">Tự động · thư mục hỗn hợp</option>
           <option value="scene">Ảnh toàn xe · detect rồi OCR</option>
+          <option value="lane">Camera làn giữa · bỏ ô chèn bên phải</option>
           <option value="crop">Ảnh đã cắt biển · chỉ OCR</option>
         </select>
       </label>
       <button id="recognize" type="submit">Nhận diện ảnh</button>
+      <label>Tốc độ xử lý ảnh<select name="ocr_effort"><option value="auto">Tự động · nhanh từ 1.000 ảnh</option><option value="fast">Nhanh · ít lượt dò và OCR</option><option value="full">Đầy đủ · ưu tiên ảnh khó</option></select></label>
       <button id="stop-recognition" type="button" disabled>Dừng</button>
       <button id="export-csv" type="button">Xuất CSV</button>
       <label class="filename-truth"><input id="filename-truth" type="checkbox"> Lấy biển chuẩn từ tên ảnh</label>
@@ -51,10 +53,12 @@
         <label>Model phát hiện biển số<input name="plate_weights" value="models/best_stripped.onnx"></label>
         <label>Model OCR ONNX<input name="ocr_weights" value="models/ocr_model.onnx"></label>
         <label>Cấu hình OCR YAML<input name="ocr_config" value="models/ocr_model.yaml"></label>
+        <label>Độ nét biển phát hiện tối thiểu<input name="min_plate_sharpness" type="number" min="0" step="any" value="30" required></label>
       </div>
       <div class="settings-grid">
-        <label>Kích thước detector biển<input name="plate_imgsz" type="number" min="32" step="32" value="640"></label>
-        <label>Ngưỡng detector biển (0–1)<input name="plate_conf" type="number" min="0" max="1" step="0.05" value="0.25"></label>
+        <label>Kích thước detector biển (px)<input name="plate_imgsz" list="plate-sizes" value="auto" required pattern="auto|[1-9][0-9]*" title="Nhập auto để tự chọn theo ảnh, hoặc một kích thước bằng pixel"></label>
+        <datalist id="plate-sizes"><option value="auto">Tự động theo từng ảnh</option><option value="640"></option><option value="960"></option></datalist>
+        <label>Ngưỡng detector biển (0–1)<input name="plate_conf" type="number" min="0" max="1" step="0.05" value="0.50"></label>
         <label>Số luồng CPU cho OCR<input name="ocr_threads" type="number" min="1" value="4"></label>
         <label>Số biển tối đa / batch OCR<input name="ocr_batch_size" type="number" min="1" value="8"></label>
       </div>

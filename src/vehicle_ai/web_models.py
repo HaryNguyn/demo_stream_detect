@@ -22,6 +22,7 @@ def prepare_models(options, *, ocr_only=False):
             detector_imgsz=int(options.get("detector_imgsz") or 640),
             max_recognitions_per_frame=int(options.get("max_recognitions_per_frame") or 2),
             min_vehicle_width=int(options.get("min_vehicle_width") or 120),
+            min_plate_sharpness=float(options.get("min_plate_sharpness", 30.0)),
             plate_confirm_score=float(options.get("plate_confirm_score") or 3.0),
             plate_imgsz=int(options.get("plate_imgsz") or 320),
             plate_lower_fraction=float(options.get("plate_lower_fraction") or 1.0),

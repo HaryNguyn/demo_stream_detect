@@ -1,6 +1,6 @@
 version: 1
 baseline:
-  version: baseline-logo26-vnocr2-plate640-001
+  version: baseline-logo26-ocr384bbbd2-plate640-001
   upstream_code: https://github.com/HaryNguyn/demo_stream_detect
   upstream_commit: e7a5231
   vehicle:
@@ -21,9 +21,10 @@ baseline:
     path: ocr_model.onnx
     config: ocr_model.yaml
     decoder: character_slots
-    sha256_prefix: 2199E88D3EFCCB7A
-    provenance: 'Fine-tuned Vietnam CCT OCR exported from cct_s_v2_global.keras via fast_plate_ocr; 10 character slots, RGB 64x128 input. Replaces the previous ocr_model.onnx after held-out comparison.'
-    heldout_evaluation:
+    sha256_prefix: 384BBBD2CEA3EF54
+    provenance: 'ONNX and matching YAML supplied together. RGB uint8 64x128 input, 10 character slots, dynamic batch, and a separate region output.'
+    previous_model_heldout_evaluation:
+      model_sha256_prefix: 2199E88D3EFCCB7A
       dataset: 'data_train_vietocr, group-isolated split seed=42, 719 test images'
       correct: '713/719'
       exact_match: 0.991655
@@ -42,4 +43,4 @@ baseline:
     sha256_prefix: D89A084706EE8CD9
   note: 'SHA-256 of actual model files is recorded automatically in each experiment run.json. cct_s_v1_vn.*, DetectLisence_YOLO11.pt and the cct_s_v2_global.keras training checkpoint are not kept in the working tree; recover older weights from git history.'
 candidate:
-  note: 'vehicle-reviewed-v001 was trained and evaluated, then its weights were removed. The vehicle model is unchanged. On 2026-11-25 the default OCR was replaced by the fine-tuned Vietnam CCT ONNX; the plate detector remains best_stripped.onnx at imgsz 640.'
+  note: 'vehicle-reviewed-v001 was trained and evaluated, then its weights were removed. The plate detector remains best_stripped.onnx at imgsz 640.'

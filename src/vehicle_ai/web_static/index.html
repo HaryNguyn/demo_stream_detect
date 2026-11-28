@@ -11,7 +11,7 @@
 <header><span class="logo">VA</span><div><h1>Vehicle AI</h1><p>Nhận diện phương tiện & biển số · Local workspace</p></div><nav class="nav"><a class="action" href="/plate">Nhận diện từ ảnh</a><span class="badge">LOCAL</span></nav></header>
 <main>
   <form id="source" class="panel controls">
-    <label>Video (có thể chọn nhiều)<input name="video" type="file" accept=".mp4,.avi,.mov,.mkv" multiple></label>
+    <label>Nhập video · Tự quét toàn bộ sau khi tải lên (có thể chọn nhiều)<input name="video" type="file" accept=".mp4,.avi,.mov,.mkv" multiple></label>
     <label>Hoặc URL stream<input name="url" placeholder="rtsp://user:pass@192.168.1.64:554/Streaming/Channels/101"></label>
     <label>Loại URL<select name="source_mode"><option value="auto">Tự động / luồng trực tiếp</option><option value="webpage">Trang web (yt-dlp)</option></select></label>
     <details class="model-settings">
@@ -29,9 +29,9 @@
       <p class="overlay-help">Ví dụ Hikvision: rtsp://user:pass@IP:554/Streaming/Channels/101 (main) hoặc .../102 (sub). URL http://IP/doc/page/preview.asp là trang quản trị, không phải luồng video. Điền các ô trên rồi bấm nút bên dưới để tạo URL.</p>
       <button id="build-ip-cam" type="button">Tạo URL RTSP và điền vào ô URL</button>
     </details>
-    <label>Giới hạn (giây, 0 = hết video)<input name="max_seconds" type="number" min="0" value="60" required></label>
+    <label id="stream-duration" hidden>Giới hạn URL/camera (giây, 0 = tới khi dừng)<input name="max_seconds" type="number" min="0" value="60" required disabled></label>
     <label>Hiển thị nhận diện<select name="overlay_style"><option value="anpr">ANPR · Khung biển số (như demo)</option><option value="vehicle">Khung toàn xe + thông tin</option></select></label>
-    <label>Tốc độ xử lý<select name="speed_preset"><option value="custom" selected>Tùy chỉnh · theo cấu hình</option><option value="fast">Nhanh · ưu tiên FPS</option><option value="balanced">Cân bằng</option><option value="accurate">Chính xác · chậm hơn</option></select></label>
+    <label>Tốc độ xử lý<select name="speed_preset"><option value="auto" selected>Tự động · ưu tiên tốc độ cho video</option><option value="custom">Tùy chỉnh · theo cấu hình</option><option value="fast">Nhanh · ưu tiên FPS</option><option value="balanced">Cân bằng</option><option value="accurate">Chính xác · chậm hơn</option></select></label>
     <button id="start" type="submit">▶ Phân tích video</button>
     <button id="stop" type="button" disabled>■ Stop</button>
     <details class="model-settings">
@@ -53,6 +53,7 @@
         <label>Kích thước đầu vào detector xe<input name="detector_imgsz" type="number" min="32" step="32" value="640"></label>
         <label>Số xe đọc biển tối đa / frame AI<input name="max_recognitions_per_frame" type="number" min="1" value="2"></label>
         <label>Chiều rộng xe tối thiểu (px)<input name="min_vehicle_width" type="number" min="0" value="120"></label>
+        <label>Độ nét biển tối thiểu<input name="min_plate_sharpness" type="number" min="0" step="any" value="30" required></label>
         <label>Tổng điểm OCR để chốt biển<input name="plate_confirm_score" type="number" min="0.1" step="0.1" value="3.0"></label>
         <label>Kích thước đầu vào detector biển<input name="plate_imgsz" type="number" min="32" step="32" value="640"></label>
         <label>Phần dưới xe tìm biển (1 = toàn xe)<input name="plate_lower_fraction" type="number" min="0.1" max="1" step="0.05" value="1"></label>
@@ -73,9 +74,27 @@
       <div class="section-title"><h2>Video phân tích</h2><span id="status" class="badge">Sẵn sàng</span></div>
       <p id="camera">Chọn nguồn video để bắt đầu</p>
       <progress id="progress" max="100" value="0"></progress>
-      <div class="screen"><img id="frame" alt="Khung hình nhận diện" hidden><div id="empty">▶<p>Khung hình nhận diện sẽ xuất hiện tại đây</p></div></div>
+      <button type="button" id="open-playback" hidden>Xem lại video đã quét</button>
+      <div class="screen" id="screen-wrap">
+        <img id="frame" alt="Khung hình nhận diện AI" hidden>
+        <video id="playback" controls preload="metadata" hidden crossorigin="anonymous">
+          <source id="playback-src" type="video/mp4">
+          Trình duyệt không hỗ trợ phát video.
+        </video>
+        <img id="detect-overlay" class="detect-overlay" alt="Kết quả detect" hidden>
+        <div id="detect-status" class="detect-status" hidden>🔍 Đang detect…</div>
+        <div id="empty">▶<p>Khung hình nhận diện sẽ xuất hiện tại đây</p></div>
+        <canvas id="capture-canvas" hidden></canvas>
+      </div>
+      <div id="seekbar-wrap" hidden>
+        <div id="seekbar-track">
+          <div id="seekbar-markers" aria-hidden="true"></div>
+        </div>
+        <p class="overlay-help seekbar-legend">▲ Mỗi vạch là thời điểm xe được nhận diện · Click vạch để tua đến đó</p>
+      </div>
       <p id="frames">Đang chờ video</p>
-      <p class="overlay-help">D: điểm phát hiện biển · R: điểm OCR lần đọc mới nhất · AI FPS: tốc độ xử lý nhận diện. Khung cập nhật theo kết quả AI. Chọn Tốc độ xử lý để đổi độ phân giải detector, khoảng lấy mẫu, ngân sách OCR và số khung bỏ qua.</p>
+      <p id="scan-timing" hidden></p>
+      <p class="overlay-help">File được quét nền từ đầu đến cuối. Chế độ Tự động phân tích từng khung hình; chỉ chế độ Nhanh lấy 1 trong mỗi 4 khung hình. Sau khi quét xong, có thể tua video để xem lại.</p>
       <details open><summary>Chẩn đoán nhận diện biển số</summary><p id="diagnostic">Chưa có dữ liệu</p></details>
       <details><summary>Tìm chỗ làm sót xe / ngưỡng đang dùng</summary>
         <p id="threshold-summary">Chưa có thông số ngưỡng.</p>

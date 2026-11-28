@@ -134,7 +134,7 @@ class RecognitionSession:
             detector_frame, persist=True, tracker="bytetrack.yaml",
             classes=list(self.config.vehicle_classes),
             conf=self.config.detector_confidence, device=self.config.device, verbose=False,
-            imgsz=self.config.detector_imgsz, half=self.config.detector_half,
+            imgsz=self.config.detector_imgsz, **({"half": True} if self.config.detector_half else {}),
         )[0]
         if detector_frame is not frame:
             data = result.boxes.data.clone() if result.boxes is not None else None
@@ -168,7 +168,9 @@ class RecognitionSession:
                         self.roi_rejected[track_id] = self.roi_rejected.get(track_id, 0) + 1
                     continue
                 self.roi_rejected.pop(track_id, None)
-                vehicle = self.tracks.setdefault(track_id, Vehicle(timestamp, candidate_limit=self.config.evidence_top_k))
+                if track_id not in self.tracks:
+                    self.tracks[track_id] = Vehicle(timestamp, candidate_limit=self.config.evidence_top_k)
+                vehicle = self.tracks[track_id]
                 self.seen_at[track_id] = timestamp
                 vehicle.last_seen = self.frame_idx
                 kind = self.config.vehicle_classes[class_id]

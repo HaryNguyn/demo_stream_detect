@@ -22,6 +22,7 @@ MAX_IMAGE_SIDE = 3000
 
 DEFAULT_OPTIONS = {
     "input_kind": "auto",
+    "ocr_effort": "full",
     "mode": "manual",
     "config": "configs/vietnam-ocr.yaml",
     "vehicle_weights": "models/yolo11n.pt",
@@ -29,11 +30,12 @@ DEFAULT_OPTIONS = {
     "ocr_weights": "models/ocr_model.onnx",
     "ocr_config": "models/ocr_model.yaml",
     "detector_imgsz": "640",
-    "plate_imgsz": "640",
+    "plate_imgsz": "auto",
     "ocr_threads": "4",
     "ocr_batch_size": "8",
     "vehicle_conf": "0.15",
-    "plate_conf": "0.25",
+    "plate_conf": "0.50",
+    "min_plate_sharpness": "30.0",
     "min_vehicle_width": "40",
     "speed_preset": "custom",
 }
@@ -55,13 +57,17 @@ def normalize_options(options):
         value = options.get(key)
         if value is not None and str(value).strip():
             values[key] = str(value).strip()
-    if values["input_kind"] not in {"auto", "scene", "crop"}:
-        raise ValueError("input_kind phải là auto, scene hoặc crop.")
+    if values["input_kind"] not in {"auto", "scene", "lane", "crop"}:
+        raise ValueError("input_kind phải là auto, scene, lane hoặc crop.")
+    if values["ocr_effort"] not in {"fast", "full"}:
+        raise ValueError("ocr_effort phải là fast hoặc full.")
     if values["mode"] not in {"manual", "yaml"}:
         raise ValueError("Chế độ cấu hình không hợp lệ.")
     if values["speed_preset"] not in {"custom", "fast", "balanced", "accurate"}:
         raise ValueError("Tốc độ xử lý không hợp lệ.")
     for key in ("detector_imgsz", "plate_imgsz", "ocr_threads", "ocr_batch_size"):
+        if key == "plate_imgsz" and values[key] == "auto":
+            continue
         try:
             number = int(values[key])
         except ValueError as error:
@@ -103,11 +109,14 @@ def decode_image(payload):
 
 def get_models(options, *, ocr_only=False):
     """Load models once per option set; the lock avoids duplicate model loads."""
-    key = json.dumps({k: v for k, v in options.items() if k != "input_kind"}, sort_keys=True)
+    key = json.dumps({k: v for k, v in options.items() if k not in {"input_kind", "ocr_effort"}}, sort_keys=True)
     with _cache_lock:
         cached = _models.get(key)
         if cached is None:
-            config, _, plate, recognizer = prepare_models(options, ocr_only=True)
+            # The shared model config requires a numeric size. Still-image scans
+            # pass the resolved per-image size to predict(), using the same weights.
+            model_options = {**options, "plate_imgsz": 640} if options["plate_imgsz"] == "auto" else options
+            config, _, plate, recognizer = prepare_models(model_options, ocr_only=True)
             cached = {
                 "config": config,
                 "plate": plate, "recognizer": recognizer,
@@ -129,7 +138,7 @@ def find_plate_boxes(model, image, imgsz, confidence):
             for box in (getattr(result, "boxes", None) or [])]
 
 
-def _ocr_plate(recognizer, plate_image):
+def _ocr_plate(recognizer, plate_image, *, fast=False):
     """Read a plate with a few safe crop variants; best accepted text wins."""
     if recognizer is None or not plate_image.size:
         return {"text": "", "score": 0.0, "accepted": False}
@@ -141,19 +150,21 @@ def _ocr_plate(recognizer, plate_image):
         variants.append((f"padding_{padding}", cv2.copyMakeBorder(
             plate_image, padding, padding, padding, padding, cv2.BORDER_REPLICATE,
         )))
-    variants.append(("upscale", cv2.resize(
-        plate_image, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC,
-    )))
-    gray = (cv2.cvtColor(plate_image, cv2.COLOR_BGR2GRAY)
-            if plate_image.ndim == 3 else plate_image)
-    _, binary = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
-    variants.append(("threshold", cv2.cvtColor(binary, cv2.COLOR_GRAY2BGR)))
-    orientations = [("original", plate_image), ("rotate_180", cv2.rotate(plate_image, cv2.ROTATE_180))]
-    if plate_image.shape[1] / plate_image.shape[0] <= 1.8:
-        orientations.extend([
-            ("rotate_90", cv2.rotate(plate_image, cv2.ROTATE_90_CLOCKWISE)),
-            ("rotate_270", cv2.rotate(plate_image, cv2.ROTATE_90_COUNTERCLOCKWISE)),
-        ])
+    orientations = [("original", plate_image)]
+    if not fast or plate_image.shape[0] > plate_image.shape[1]:
+        variants.append(("upscale", cv2.resize(
+            plate_image, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC,
+        )))
+        gray = (cv2.cvtColor(plate_image, cv2.COLOR_BGR2GRAY)
+                if plate_image.ndim == 3 else plate_image)
+        _, binary = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
+        variants.append(("threshold", cv2.cvtColor(binary, cv2.COLOR_GRAY2BGR)))
+        orientations.append(("rotate_180", cv2.rotate(plate_image, cv2.ROTATE_180)))
+        if plate_image.shape[1] / plate_image.shape[0] <= 1.8:
+            orientations.extend([
+                ("rotate_90", cv2.rotate(plate_image, cv2.ROTATE_90_CLOCKWISE)),
+                ("rotate_270", cv2.rotate(plate_image, cv2.ROTATE_90_COUNTERCLOCKWISE)),
+            ])
     variants.extend(orientations[1:])
     for name, image in orientations:
         height, width = image.shape[:2]
@@ -193,6 +204,35 @@ def _standard_plate(text):
     return re.fullmatch(r"\d{2}[A-Z]{1,2}\d{4,6}", text) is not None
 
 
+def _read_crop_input(recognizer, image, *, fast=False):
+    read = _ocr_plate(recognizer, image, fast=fast)
+    if (not read["accepted"] or read["score"] >= .92 or not _standard_plate(read["text"])
+            or cv2.mean(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY))[0] >= 65):
+        return read
+    # Check a weak read under a second exposure; do not promote a conflicting digit.
+    green = image[:, :, 1]
+    low, high = np.percentile(green, (1, 99))
+    if high <= low:
+        return read
+    lut = np.clip((np.arange(256) - low) * 255 / (high - low), 0, 255).astype(np.uint8)
+    balanced = cv2.cvtColor(cv2.LUT(green, lut), cv2.COLOR_GRAY2BGR)
+    retry = _ocr_plate(recognizer, balanced, fast=fast)
+    if retry["accepted"] and retry["text"] == read["text"] and retry["score"] > read["score"]:
+        return {**retry, "variant": "green_contrast_" + retry["variant"]}
+    return read
+
+
+def _exposure_corrected_sharpness(image):
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    if cv2.mean(gray)[0] >= 65:
+        return None
+    low, high = np.percentile(gray, (1, 99))
+    if high - low < 32:
+        return None
+    lut = np.clip((np.arange(256) - low) * 255 / (high - low), 0, 255).astype(np.uint8)
+    return round(float(cv2.Laplacian(cv2.LUT(gray, lut), cv2.CV_64F).var()), 3)
+
+
 def _iou(first, second):
     x1 = max(first[0], second[0])
     y1 = max(first[1], second[1])
@@ -212,39 +252,64 @@ def _clamp_bbox(bbox, shape):
     return x1, y1, x2, y2
 
 
+def _detector_size(image, options):
+    if options["plate_imgsz"] != "auto":
+        return int(options["plate_imgsz"])
+    return 960 if max(image.shape[:2]) > 1280 else 640
+
+
+def _has_lane_inset(image):
+    height, width = image.shape[:2]
+    if width < 960 or not 1.65 <= width / height <= 1.9:
+        return False
+    # The lane camera has a black rectangle starting at x≈74%, y≈68%.
+    gray = cv2.resize(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY), (100, 100), interpolation=cv2.INTER_AREA)
+    return (np.mean(gray[70:98, 76:98] < 8) > .98
+            and gray[70:98, 68:73].mean() > 35 and gray[60:67, 76:98].mean() > 35)
+
+
 def _full_image_plates(plate_model, image, options):
     """Multi-scale whole-image plate scan; the video pipeline keeps its own logic."""
     found = []
     minimum_confidence = float(options["plate_conf"])
 
-    def scan(candidate, restore):
+    def scan(candidate, restore, rotation=None):
         for box, confidence in find_plate_boxes(
-            plate_model, candidate, int(options["plate_imgsz"]), minimum_confidence,
+            plate_model, candidate, _detector_size(image, options), minimum_confidence,
         ):
             mapped = _clamp_bbox(restore(box), image.shape)
             long_side, short_side = sorted((mapped[2] - mapped[0], mapped[3] - mapped[1]), reverse=True)
             if long_side >= 16 and short_side >= 8:
-                found.append((mapped, confidence))
+                found.append((mapped, confidence, rotation))
 
-    for scale in (1.0, 0.75, 0.55):
+    # In throughput mode the caller already retries at a second detector size.
+    # Avoid resizing the same scene three times at each size.
+    scales = (1.0,) if options.get("ocr_effort") == "fast" else (1.0, 0.75, 0.55)
+    for scale in scales:
         resized = (cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
                    if scale != 1.0 else image)
         scan(resized, lambda box: [value / scale for value in box])
         if found:
             break
     height, width = image.shape[:2]
+    if not found:
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        if cv2.mean(gray)[0] < 45:
+            lut = ((np.arange(256) / 255.0) ** .4 * 255).astype(np.uint8)
+            brightened = cv2.cvtColor(cv2.LUT(gray, lut), cv2.COLOR_GRAY2BGR)
+            scan(brightened, lambda box: box)
     if not found and height > width:
         scan(cv2.rotate(image, cv2.ROTATE_90_CLOCKWISE),
-             lambda box: (box[1], height - box[2], box[3], height - box[0]))
+             lambda box: (box[1], height - box[2], box[3], height - box[0]), cv2.ROTATE_90_CLOCKWISE)
         if not found:
             scan(cv2.rotate(image, cv2.ROTATE_90_COUNTERCLOCKWISE),
-                 lambda box: (width - box[3], box[0], width - box[1], box[2]))
+                 lambda box: (width - box[3], box[0], width - box[1], box[2]), cv2.ROTATE_90_COUNTERCLOCKWISE)
     found.sort(key=lambda item: item[1], reverse=True)
     unique = []
-    for box, confidence in found:
+    for box, confidence, rotation in found:
         if any(_iou(box, kept[0]) > 0.6 for kept in unique):
             continue
-        unique.append((box, confidence))
+        unique.append((box, confidence, rotation))
     return unique
 
 
@@ -258,28 +323,97 @@ def _label(image, text, left, top, color):
     cv2.putText(image, text, (left + 3, top - 2), font, 0.7, (240, 240, 240), 2, cv2.LINE_AA)
 
 
+def _lane_read(recognizer, plate_image, corroborating_crop=None, *, fast=False):
+    """Require agreement between detector crops for a low-confidence read."""
+    read = _ocr_plate(recognizer, plate_image, fast=fast)
+    if recognizer is None or (read["accepted"] and _standard_plate(read["text"]) and read["score"] >= .92):
+        return read
+    if corroborating_crop is not None:
+        second = _ocr_plate(recognizer, corroborating_crop, fast=fast)
+        if (read["accepted"] and second["accepted"] and _standard_plate(read["text"])
+                and read["text"] == second["text"]):
+            return max((read, second), key=lambda result: result["score"])
+    return {**read, "accepted": False}
+
+
 def analyze_image(image, models, options, *, preview="full"):
     """Locate plates directly in the scene and read each distinct plate."""
     started = perf_counter()
     config = models["config"]
+    fast = options.get("ocr_effort") == "fast"
+    automatic = options["plate_imgsz"] == "auto"
+    size = _detector_size(image, options)
+    sizes = [size]
+    options = {**options, "plate_imgsz": size}
     height, width = image.shape[:2]
     overlay = image.copy() if preview == "full" else None
     vehicles = []
-    for box, confidence in _full_image_plates(models["plate"], image, options):
+    lane = options.get("input_kind") == "lane" or (
+        automatic and options.get("input_kind") == "auto" and _has_lane_inset(image))
+    secondary = []
+    if lane:
+        # This fixed-camera layout has a magnified inset on the right.
+        left, top = int(width * .20), int(height * .26)
+        right, bottom = max(left + 1, int(width * .74)), max(top + 1, int(height * .97))
+        region = image[top:bottom, left:right]
+        detections = [((x1 + left, y1 + top, x2 + left, y2 + top), confidence, rotation)
+                      for (x1, y1, x2, y2), confidence, rotation
+                      in _full_image_plates(models["plate"], region, options)]
+        second_size = 640 if int(options["plate_imgsz"]) >= 960 else 960
+        sizes.append(second_size)
+        secondary = [((x1 + left, y1 + top, x2 + left, y2 + top), confidence, rotation)
+                     for (x1, y1, x2, y2), confidence, rotation in
+                     _full_image_plates(models["plate"], region, {**options, "plate_imgsz": second_size})]
+        detections.extend(candidate for candidate in secondary
+                          if not any(_iou(candidate[0], other[0]) > .5 for other in detections))
+        if not detections:
+            detections = [(box, confidence, rotation) for box, confidence, rotation
+                          in _full_image_plates(models["plate"], image, options)
+                          if left <= box[0] and top <= box[1] and box[2] <= right and box[3] <= bottom]
+    else:
+        detections = _full_image_plates(models["plate"], image, options)
+        if automatic and not detections:
+            sizes.append(640 if size == 960 else 960)
+            detections = _full_image_plates(models["plate"], image, {**options, "plate_imgsz": sizes[-1]})
+    for box, confidence, rotation in detections:
         plate_image = crop(image, box)
         if not plate_image.size:
             continue
-        read = _ocr_plate(models["recognizer"], plate_image)
+        if rotation is not None:
+            plate_image = cv2.rotate(plate_image, rotation)
+        assessment = plate_quality(
+            plate_image, confidence, box, image.shape, target_width=config.quality_target_width,
+            target_height=config.quality_target_height, target_sharpness=config.quality_target_sharpness,
+            edge_margin=config.quality_edge_margin, expected_ratios=tuple(config.quality_expected_ratios),
+        )
+        if not assessment["aspect_ok"]:
+            continue
+        factors = assessment["quality_factors"]
+        sharpness = factors["sharpness"]
+        if sharpness < config.min_plate_sharpness:
+            corrected = _exposure_corrected_sharpness(plate_image)
+            if corrected is not None:
+                factors["exposure_corrected_sharpness"] = corrected
+                sharpness = corrected
+        if sharpness < config.min_plate_sharpness:
+            read = {"text": "", "score": 0.0, "accepted": False}
+            status = "Biển quá mờ để OCR"
+        else:
+            if lane:
+                match = next((b for b, _, rot in secondary if b != box and rot == rotation
+                              and _iou(b, box) > .5), None)
+                corroborating_crop = crop(image, match) if match is not None else None
+                if corroborating_crop is not None and rotation is not None:
+                    corroborating_crop = cv2.rotate(corroborating_crop, rotation)
+                read = _lane_read(models["recognizer"], plate_image, corroborating_crop, fast=fast)
+            else:
+                read = _ocr_plate(models["recognizer"], plate_image, fast=fast)
+            status = "Đọc được biển" if read["accepted"] else "Đã phát hiện biển, OCR chưa đọc được"
         item = _crop_result(plate_image, read, preview)["vehicles"][0]
         item.update(
             index=len(vehicles) + 1, plate_bbox=list(box), plate_detected=True,
             plate_confidence=round(confidence, 4),
-            status="Đọc được biển" if read["accepted"] else "Đã phát hiện biển, OCR chưa đọc được",
-            plate_quality=plate_quality(
-                plate_image, confidence, box, image.shape, target_width=config.quality_target_width,
-                target_height=config.quality_target_height, target_sharpness=config.quality_target_sharpness,
-                edge_margin=config.quality_edge_margin, expected_ratios=tuple(config.quality_expected_ratios),
-            ),
+            status=status, plate_quality=assessment,
         )
         vehicles.append(item)
         if overlay is not None:
@@ -294,6 +428,9 @@ def analyze_image(image, models, options, *, preview="full"):
             annotated = base64.b64encode(encoded.tobytes()).decode("ascii")
     return {
         "width": width, "height": height, "vehicles": vehicles, "annotated": annotated,
+        "detector_candidates": len(detections),
+        "detector_sizes": sizes,
+        "detector_region": "lane" if lane else "scene",
         "summary": {
             "vehicles": 0,
             "plates_detected": sum(1 for item in vehicles if item["plate_detected"]),
@@ -328,6 +465,7 @@ def recognize_image(payload, options=None, *, preview="full"):
     decoded = perf_counter()
     with _inference_lock:
         kind = normalized["input_kind"]
+        fast = normalized["ocr_effort"] == "fast"
         height, width = image.shape[:2]
         ratio = max(height, width) / min(height, width)
         candidate = kind == "crop" or (kind == "auto" and (max(height, width) <= 400 or ratio >= 2.2))
@@ -335,7 +473,7 @@ def recognize_image(payload, options=None, *, preview="full"):
         analysis_started = perf_counter()
         result = None
         if candidate and models["recognizer"] is not None:
-            read = _ocr_plate(models["recognizer"], image)
+            read = _read_crop_input(models["recognizer"], image, fast=fast)
             if kind == "crop" or (read["accepted"] and read["score"] >= 0.92 and _standard_plate(read["text"])):
                 result = _crop_result(image, read, preview)
         elif kind == "crop":
@@ -345,8 +483,9 @@ def recognize_image(payload, options=None, *, preview="full"):
                 models = get_models(normalized)
             result = analyze_image(image, models, normalized, preview=preview)
             result["input_route"] = "scene"
-            if kind == "auto" and not candidate and not result["vehicles"] and models["recognizer"] is not None:
-                read = _ocr_plate(models["recognizer"], image)
+            if (kind == "auto" and not candidate and not result["vehicles"]
+                    and not result["detector_candidates"] and models["recognizer"] is not None):
+                read = _read_crop_input(models["recognizer"], image, fast=fast)
                 if read["accepted"] and read["score"] >= 0.92 and _standard_plate(read["text"]):
                     result = _crop_result(image, read, preview)
     ended = perf_counter()

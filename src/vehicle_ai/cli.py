@@ -85,6 +85,7 @@ def run_experiment(args):
             collect_results=False, config=config, source_id=args.source_id,
             on_stats=lambda stats: metadata.update(stats),
             realtime=getattr(args, "realtime", False),
+            scan=Path(args.source).is_file() and not getattr(args, "realtime", False),
         )
         metadata["status"] = "completed"
     except Exception as error:

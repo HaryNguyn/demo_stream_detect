@@ -1,6 +1,25 @@
 const $ = (selector) => document.querySelector(selector);
+const sourceForm = $("#source");
+const videoInput = sourceForm.elements.video;
+const streamDuration = $("#stream-duration");
+function syncStreamDuration() {
+  const hasStream = Boolean(sourceForm.elements.url.value.trim() || $("#ip-cam-host").value.trim());
+  streamDuration.hidden = !hasStream;
+  sourceForm.elements.max_seconds.disabled = !hasStream;
+}
+sourceForm.elements.url.addEventListener("input", syncStreamDuration);
+$("#ip-cam-host").addEventListener("input", syncStreamDuration);
 let eventsSignature = "", revision = -1;
 let submitting = false;
+let playbackRequested = false;
+$("#open-playback").onclick = () => {
+  playbackRequested = true;
+  $("#screen-wrap").hidden = false;
+  $("#open-playback").hidden = true;
+  switchToVideoPlayer(true);
+};
+let videoDuration = 0;   // seconds, set when <video> metadata loads
+let seekbarEvents = [];  // cached frame-events for seekbar
 $("#mode").onchange = () => {
   const yaml = $("#mode").value === "yaml";
   $("#yaml-settings").hidden = !yaml;
@@ -37,14 +56,195 @@ $("#build-ip-cam").onclick = () => {
   const auth = user ? `${encodeURIComponent(user)}:${encodeURIComponent(password)}@` : "";
   $('[name="url"]').value = `rtsp://${auth}${host}:${port}${path}`;
   $('[name="source_mode"]').value = "auto";
+  syncStreamDuration();
 };
 const labels = {idle: "Sẵn sàng", running: "Đang xử lý", stopping: "Đang dừng…", stopped: "Đã dừng", done: "Hoàn tất", error: "Có lỗi"};
+
+function formatElapsed(seconds) {
+  const tenths = Math.round(seconds * 10);
+  const minutes = Math.floor(tenths / 600);
+  const remainder = (tenths % 600 / 10).toFixed(1).padStart(4, "0").replace(".", ",");
+  return `${minutes}:${remainder}`;
+}
+
+// ── Video player + Interactive detection ────────────────────────────────────
+let _detectTimer  = null;
+let _detectAbort  = null;    // AbortController for the in-flight fetch
+let _videoDetach  = [];      // teardown fns for current video listeners
+
+/**
+ * Seek the video to `seconds` and pause.
+ * The 'pause' event fires → scheduleDetect() → captureAndAnalyze().
+ */
+function seekToVehicle(seconds) {
+  const video = $('#playback');
+  if (!video || video.hidden) return;
+  video.currentTime = Math.max(0, seconds - 0.5);
+  video.pause();
+  video.scrollIntoView({behavior: 'smooth', block: 'nearest'});
+}
+
+/**
+ * Capture the current video frame via Canvas, POST to /api/analyze-frame,
+ * and display the returned annotated JPEG as an overlay.
+ */
+async function captureAndAnalyze() {
+  const video   = $('#playback');
+  const overlay = $('#detect-overlay');
+  const badge   = $('#detect-status');
+  if (!video || video.hidden || video.readyState < 2) return;
+
+  badge.hidden = false;
+  badge.textContent = '\uD83D\uDD0D Đang detect\u2026';
+
+  // Cancel any in-flight request
+  if (_detectAbort) _detectAbort.abort();
+  _detectAbort = new AbortController();
+
+  try {
+    const canvas = $('#capture-canvas');
+    canvas.width  = video.videoWidth  || 960;
+    canvas.height = video.videoHeight || 540;
+    canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+
+    const blob = await new Promise(res => canvas.toBlob(res, 'image/jpeg', 0.9));
+    if (!blob) { badge.hidden = true; return; }
+
+    const resp = await fetch('/api/analyze-frame', {
+      method: 'POST',
+      headers: {'Content-Type': 'image/jpeg'},
+      body: blob,
+      signal: _detectAbort.signal,
+    });
+
+    if (resp.status === 429) {
+      badge.textContent = '\u23F3 Server bận, thử lại sau';
+      setTimeout(() => { badge.hidden = true; }, 2500);
+      return;
+    }
+    if (resp.status === 503) {
+      badge.textContent = '\u26A0 Chưa có model — hãy chạy phân tích trước';
+      return;
+    }
+    if (!resp.ok) { badge.hidden = true; return; }
+
+    const imgBlob = await resp.blob();
+    const url = URL.createObjectURL(imgBlob);
+    const oldSrc = overlay.src;
+    overlay.src = url;
+    overlay.hidden = false;
+    // Restart CSS animation
+    overlay.classList.remove('detect-overlay');
+    void overlay.offsetWidth;
+    overlay.classList.add('detect-overlay');
+    if (oldSrc && oldSrc.startsWith('blob:')) URL.revokeObjectURL(oldSrc);
+    badge.textContent = '\u2705 Đã detect';
+    setTimeout(() => { badge.hidden = true; }, 2200);
+  } catch (err) {
+    if (err.name !== 'AbortError') badge.hidden = true;
+  }
+}
+
+/** Debounced trigger. */
+function scheduleDetect(ms) {
+  clearTimeout(_detectTimer);
+  _detectTimer = setTimeout(captureAndAnalyze, ms);
+}
+
+/** Wire seek/pause/play listeners onto the video element. */
+function attachVideoDetection(video) {
+  _videoDetach.forEach(fn => fn());
+  _videoDetach = [];
+
+  const onSeeked = () => scheduleDetect(350);
+  const onPause  = () => scheduleDetect(200);
+  const onPlay   = () => {
+    clearTimeout(_detectTimer);
+    if (_detectAbort) _detectAbort.abort();
+    // Hide overlay while user is watching the video
+    if ($('#detect-overlay')) $('#detect-overlay').hidden = true;
+    if ($('#detect-status'))  $('#detect-status').hidden  = true;
+  };
+
+  video.addEventListener('seeked', onSeeked);
+  video.addEventListener('pause',  onPause);
+  video.addEventListener('play',   onPlay);
+
+  _videoDetach = [
+    () => video.removeEventListener('seeked', onSeeked),
+    () => video.removeEventListener('pause',  onPause),
+    () => video.removeEventListener('play',   onPlay),
+  ];
+}
+
+function renderSeekbar(events, duration) {
+  const wrap = $('#seekbar-wrap'), container = $('#seekbar-markers');
+  if (!container) return;
+  container.replaceChildren();
+  if (!events.length || !duration) { wrap.hidden = true; return; }
+  wrap.hidden = false;
+  for (const ev of events) {
+    const pct = Math.min(100, Math.max(0, ev.t / duration * 100));
+    const marker = document.createElement('div');
+    marker.className = 'seek-marker' + (ev.confidence === 'low' ? ' low' : '');
+    marker.style.left = `${pct}%`;
+    const tip = document.createElement('div');
+    tip.className = 'seek-tooltip';
+    const ts = `${Math.floor(ev.t / 60)}:${String(Math.floor(ev.t % 60)).padStart(2, '0')}`;
+    tip.textContent = `${ev.plate || '—'} @ ${ts}`;
+    marker.appendChild(tip);
+    marker.onclick = () => seekToVehicle(ev.t);
+    container.appendChild(marker);
+  }
+}
+
+async function fetchAndRenderSeekbar() {
+  try {
+    const data = await json('/api/frame-events');
+    seekbarEvents = data.events || [];
+    renderSeekbar(seekbarEvents, videoDuration);
+  } catch (_) {}
+}
+
+function switchToVideoPlayer(hasVideo) {
+  const img = $('#frame'), video = $('#playback');
+  if (hasVideo) {
+    if (video.getAttribute('data-loaded') !== '1') {
+      // Fresh load for new session
+      video.onloadedmetadata = () => {
+        videoDuration = video.duration;
+        renderSeekbar(seekbarEvents, videoDuration);
+      };
+      $('#playback-src').src = '/api/video?t=' + Date.now();
+      video.load();
+      video.setAttribute('data-loaded', '1');
+      attachVideoDetection(video);  // wire interactive detect
+    }
+    img.hidden = true; video.hidden = false;
+    $('#empty').hidden = true;
+  } else {
+    if (video.hasAttribute('data-loaded')) {
+      _videoDetach.forEach(fn => fn());  _videoDetach = [];
+      video.onloadedmetadata = null;
+      const src = $('#playback-src');
+      if (src) src.removeAttribute('src');
+      video.load();
+      video.removeAttribute('data-loaded');
+    }
+    video.hidden = true;
+    if ($('#detect-overlay')) $('#detect-overlay').hidden = true;
+    if ($('#detect-status'))  $('#detect-status').hidden  = true;
+  }
+}
+
+// ── Misc helpers ─────────────────────────────────────────────────────────────
 const rejectionLabels = {
   vehicle_too_small: "xe quá nhỏ", roi_rejected: "ngoài ROI",
   no_plate_detected: "không thấy biển", plate_model_disabled: "chưa bật model biển",
   ocr_disabled: "chưa bật OCR", empty_vehicle_crop: "ảnh xe rỗng",
   empty_plate_crop: "vùng biển rỗng", plate_too_small: "biển quá nhỏ",
-  plate_too_blurry: "biển mờ", ocr_budget_skipped: "bỏ qua do ngân sách OCR",
+  plate_too_blurry: "biển mờ", plate_bad_aspect: "tỷ lệ khung biển không phù hợp",
+  ocr_budget_skipped: "bỏ qua do ngân sách OCR",
   ocr_rejected: "OCR không chấp nhận", quality_below_threshold: "ảnh dưới ngưỡng",
   plate_not_confirmed: "chưa đủ phiếu biển", no_plate_read: "không có lần đọc biển",
   merged_duplicate: "đã gộp trùng", low_dropped: "bỏ nhãn vàng",
@@ -69,6 +269,7 @@ function showPhoto(url) {
   $("#photo").showModal();
 }
 $("#close-photo").onclick = () => $("#photo").close();
+
 function renderEvents(rows) {
   const signature = JSON.stringify(rows);
   if (signature === eventsSignature) return;
@@ -104,6 +305,13 @@ function renderEvents(rows) {
     let time = `${Number(row["Xuất hiện (giây)"] || 0).toFixed(1)}s`;
     if (row["Kết thúc (giây)"] != null) time += ` → ${Number(row["Kết thúc (giây)"]).toFixed(1)}s`;
     meta.append(node("span", `Xe #${row["Track ID"]}`, "badge"), node("span", time, "badge"));
+    // ── Seek button ──────────────────────────────────────────────────────────
+    const appear = Number(row["Xuất hiện (giây)"] || 0);
+    const seekBtn = node("button", `▶ Xem @ ${appear.toFixed(1)}s`, "btn-seek");
+    seekBtn.title = "Tua video đến thời điểm xe xuất hiện rồi detect";
+    seekBtn.onclick = () => seekToVehicle(appear);
+    meta.append(seekBtn);
+    // ────────────────────────────────────────────────────────────────────────
     card.append(meta, node("p", row.Camera || ""), node("div", `Loại xe: ${row["Loại xe"] || "Chưa xác định"} · Hãng: ${row["Hãng"] || "Chưa xác định"}`, "details"));
     const decisions = row.classification_status || {};
     card.append(node("p", `Loại xe: ${decisions.vehicle_type?.confirmed ? "đã chốt" : "chưa chốt"} · Hãng: ${decisions.brand?.confirmed ? "đồng thuận trong các lớp model biết" : "chưa đồng thuận"}`, "details"));
@@ -159,6 +367,7 @@ function renderEvents(rows) {
     $("#cards").append(card);
   }
 }
+
 async function json(url, options) {
   const response = await fetch(url, options);
   if (!response.ok) {
@@ -183,6 +392,7 @@ async function loadConfig() {
       if (config[key] && !input.value) input.value = config[key];
     }
     syncIpCamBrand();
+    syncStreamDuration();
   } catch (error) {
     $("#error").textContent = `Không tải được cấu hình camera: ${error.message}`;
   }
@@ -190,12 +400,24 @@ async function loadConfig() {
 async function refresh() {
   try {
     const [status, rows] = await Promise.all([json("/api/status"), json("/api/events")]);
-    $("#status").textContent = labels[status.status];
-    $("#start").disabled = submitting || ["running", "stopping"].includes(status.status);
+    const busy = submitting || ["running", "stopping"].includes(status.status);
+    if (!submitting) {
+      $("#status").textContent = status.status === "running" && status.is_file_source
+        ? "Đang quét toàn bộ video" : labels[status.status];
+    }
+    $("#start").disabled = videoInput.disabled = busy;
     $("#stop").disabled = status.status !== "running";
     $("#stop").textContent = status.status === "stopping" ? "Đang dừng…" : "■ Stop";
     $("#camera").textContent = status.camera || "Chọn nguồn video để bắt đầu";
     $("#frames").textContent = `Nguồn ${status.source_index || 0}/${status.source_count || 0} · Khung hình ${status.frame} / ${status.total || "—"}`;
+    const timingLine = $("#scan-timing");
+    timingLine.hidden = submitting || status.elapsed_seconds == null;
+    if (!timingLine.hidden) {
+      const label = status.status === "done" ? "Hoàn tất sau" : "Thời gian xử lý";
+      timingLine.textContent = `${label}: ${formatElapsed(status.elapsed_seconds)}`
+        + (status.effective_fps != null ? ` · Tốc độ quét file: ${status.effective_fps.toFixed(2)} FPS` : "")
+        + (status.eta_seconds != null ? ` · File hiện tại còn khoảng ${formatElapsed(status.eta_seconds)}` : "");
+    }
     const diagnostic = status.diagnostic || {};
     const counts = status.result_counts || {confirmed: 0, low: 0};
     const totalResults = counts.confirmed + counts.low;
@@ -204,6 +426,21 @@ async function refresh() {
       + (status.plates_only
         ? ` · Chỉ trả xe có biển số (đã ẩn ${status.hidden_by_plates_only || 0})`
         : "");
+    // ── Video player switch ────────────────────────────────────────────────
+    const isDone   = ['done', 'stopped'].includes(status.status);
+    const canReplay = !submitting && isDone && status.has_video && status.is_file_source;
+    if (!canReplay) playbackRequested = false;
+    const hasVideo = canReplay && playbackRequested;
+    $("#open-playback").hidden = !canReplay || hasVideo;
+    $("#screen-wrap").hidden = status.is_file_source && !hasVideo;
+    switchToVideoPlayer(hasVideo);
+    if (hasVideo) {
+      fetchAndRenderSeekbar();
+    } else {
+      videoDuration = 0;
+      if ($('#seekbar-wrap')) $('#seekbar-wrap').hidden = true;
+    }
+    // ──────────────────────────────────────────────────────────────────────
     $("#brand-coverage").textContent = status.brand_classes?.length
       ? `Model hãng có ${status.brand_classes.length} lớp: ${status.brand_classes.join(", ")}. Đồng thuận không bảo đảm đúng với hãng ngoài danh sách.`
       : "Chưa có thông tin lớp của model hãng.";
@@ -232,7 +469,8 @@ async function refresh() {
       : "Chưa có thống kê lọc kết quả.";
     $("#progress").value = status.status === "done" ? 100 : status.total ? status.frame / status.total * 100 : 0;
     if (status.error) $("#error").textContent = status.error;
-    if (status.revision && status.revision !== revision) {
+    // Show live AI stream only while running (not when video player is active)
+    if (!status.is_file_source && !hasVideo && !submitting && status.revision && status.revision !== revision) {
       revision = status.revision;
       if ($("#frame").hidden) $("#frame").src = `/api/stream?t=${Date.now()}`;
       $("#frame").hidden = false; $("#empty").hidden = true;
@@ -251,15 +489,41 @@ $("#stop").onclick = async () => {
     $("#stop").disabled = false;
   }
 };
-$("#source").onsubmit = async (event) => {
-  event.preventDefault();
+async function startAnalysis() {
+  if (submitting || $("#start").disabled) return;
+  const importing = videoInput.files.length > 0;
+  const body = new FormData(sourceForm);
+  if (importing) {
+    for (const name of ["url", "ip_cam_host", "ip_cam_password", "max_seconds"]) {
+      body.delete(name);
+    }
+    $("#status").textContent = "Đang tải video lên…";
+  }
   submitting = true;
-  $("#start").disabled = true; $("#error").textContent = "";
+  $("#start").disabled = videoInput.disabled = true;
+  $("#error").textContent = "";
+  $("#scan-timing").hidden = true;
+  // Reset all player state
+  switchToVideoPlayer(false);
+  $('#frame').hidden = true; $('#empty').hidden = false;
+  if ($('#seekbar-wrap')) $('#seekbar-wrap').hidden = true;
+  videoDuration = 0; seekbarEvents = [];
   try {
-    await json("/api/analyze", {method: "POST", body: new FormData(event.target)});
+    await json("/api/analyze", {method: "POST", body});
+    if (importing) videoInput.value = "";
     revision = -1; $("#frame").removeAttribute("src"); $("#frame").hidden = true; $("#empty").hidden = false;
-  } catch (error) { $("#error").textContent = error.message; $("#start").disabled = false; }
+  } catch (error) {
+    $("#error").textContent = error.message;
+    $("#start").disabled = videoInput.disabled = false;
+  }
   finally { submitting = false; }
+}
+videoInput.onchange = () => {
+  if (videoInput.files.length) startAnalysis();
+};
+sourceForm.onsubmit = (event) => {
+  event.preventDefault();
+  startAnalysis();
 };
 loadConfig();
 refresh();
