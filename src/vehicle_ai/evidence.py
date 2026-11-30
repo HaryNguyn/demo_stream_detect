@@ -11,7 +11,9 @@ IMAGE_FIELDS = {"detected": "Danh sách ảnh xe", "plate": "Danh sách ảnh bi
 RECOGNITION_FIELDS = (
     "confidence_status", "plate_votes", "brand_votes", "Biển số", "Điểm biển",
     "Hãng", "Điểm hãng", "Loại xe", "Xuất hiện (giây)", "Kết thúc (giây)",
-    "vote_summaries", "classification_status", "plate_decision", "source_track_ids",
+    "vote_summaries", "classification_status", "plate_decision", "plate_format_status",
+    "plate_format_votes",
+    "source_track_ids",
     "raw_event_ids", "rejection_reasons", "rejection_detail", "finalization_reason",
 )
 RESERVED_NAMES = {"CON", "PRN", "AUX", "NUL"} | {

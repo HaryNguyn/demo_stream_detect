@@ -36,6 +36,7 @@ class RecognitionSession:
         self.roi_rejected = {}
         self.thresholds = {
             "detector_confidence": config.detector_confidence,
+            "plate_confidence": config.plate_confidence,
             "detector_imgsz": config.detector_imgsz,
             "detector_frame_stride": config.detector_frame_stride,
             "preview_fps": config.preview_fps,
@@ -218,6 +219,7 @@ class RecognitionSession:
                     min_plate_width=self.config.min_plate_width,
                     min_plate_sharpness=self.config.min_plate_sharpness,
                     plate_imgsz=self.config.plate_imgsz,
+                    plate_confidence=self.config.plate_confidence,
                     plate_lower_fraction=self.config.plate_lower_fraction,
                     plate_reuse_padding=self.config.plate_reuse_padding,
                     plate_full_scan_interval=self.config.plate_full_scan_interval,

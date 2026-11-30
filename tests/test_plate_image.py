@@ -10,7 +10,8 @@ import numpy as np
 from event_store_stub import EventStoreStub
 from vehicle_ai.config import PipelineConfig
 from vehicle_ai.plate_image import (
-    _full_image_plates, _ocr_plate, _tiled_image_plates, analyze_image, decode_image, normalize_options,
+    _crop_result, _full_image_plates, _ocr_plate, _tiled_image_plates, analyze_image, decode_image,
+    normalize_options,
 )
 from vehicle_ai.web import create_app
 from vehicle_ai.plate_image import recognize_image
@@ -116,6 +117,11 @@ class _Recognizer:
         return [{"rec_text": "29A12345", "rec_score": 0.95}]
 
 
+class _UnverifiedRecognizer:
+    def predict(self, input):
+        return [{"rec_text": "ABCDEFG", "rec_score": 0.99}]
+
+
 class _VariantRecognizer:
     def predict_batch(self, images):
         return [[{"rec_text": "29A12345" if image.shape[1] > 140 else "29A12346",
@@ -156,8 +162,10 @@ class PlateImageTests(unittest.TestCase):
             with patch("vehicle_ai.plate_image._full_image_plates", return_value=[]) as scan:
                 options = normalize_options({"plate_imgsz": value, "input_kind": "scene"})
                 result = analyze_image(image, models, options, preview="none")
-                self.assertEqual([call.args[2]["plate_imgsz"] for call in scan.call_args_list], expected_sizes)
-                self.assertEqual(result["detector_sizes"], expected_sizes)
+            regular_calls = [call for call in scan.call_args_list if not call.kwargs.get("recovery")]
+            self.assertEqual([call.args[2]["plate_imgsz"] for call in regular_calls], expected_sizes)
+            self.assertTrue(any(call.kwargs.get("recovery") for call in scan.call_args_list))
+            self.assertEqual(result["detector_sizes"], expected_sizes)
 
     def test_tiled_plate_scan_maps_boxes_and_discards_tile_edge_fragments(self):
         image = np.zeros((1000, 1000, 3), np.uint8)
@@ -173,6 +181,17 @@ class PlateImageTests(unittest.TestCase):
         self.assertEqual(found, [((75, 90, 225, 150), .8, None)])
         self.assertEqual(find.call_count, 4)
         self.assertTrue(all(call.args[2] == 960 and call.args[3] == .01 for call in find.call_args_list))
+
+    def test_full_image_scan_retries_weak_detections_at_recovery_threshold(self):
+        image = np.zeros((100, 100, 3), np.uint8)
+        with patch("vehicle_ai.plate_image.find_plate_boxes") as find:
+            find.side_effect = lambda _model, _image, _size, confidence: (
+                [([10, 20, 90, 50], .04)] if confidence == .01 else []
+            )
+            found = _full_image_plates(Mock(), image, normalize_options({"plate_conf": "0.1"}), recovery=True)
+
+        self.assertEqual(found, [((10, 20, 90, 50), .04, None)])
+        self.assertEqual(find.call_args_list[-1].args[3], .01)
 
     def test_analyze_image_uses_enabled_tiled_fallback_and_holds_weak_detections_for_review(self):
         config = PipelineConfig(vehicle_weights="test")
@@ -192,6 +211,23 @@ class PlateImageTests(unittest.TestCase):
         self.assertEqual(result["vehicles"][0]["plate_text"], "29A12345")
         self.assertEqual(result["vehicles"][0]["status"], "OCR cần xác nhận")
         tiled.assert_called_once()
+
+    def test_low_confidence_full_image_fallback_is_held_for_review(self):
+        config = PipelineConfig(vehicle_weights="test")
+        models = {"config": config, "plate": _Plate(), "recognizer": _Recognizer()}
+        with patch("vehicle_ai.plate_image._full_image_plates", return_value=[
+            ((20, 80, 160, 120), .04, None),
+        ]):
+            result = analyze_image(
+                self.sharp_scene(), models,
+                normalize_options({"plate_conf": "0.1", "plate_imgsz": "640"}),
+                preview="none",
+            )
+
+        self.assertEqual(result["summary"]["plates_detected"], 1)
+        self.assertEqual(result["summary"]["plates_accepted"], 0)
+        self.assertEqual(result["vehicles"][0]["plate_text"], "29A12345")
+        self.assertEqual(result["vehicles"][0]["status"], "OCR cần xác nhận")
 
     def test_analyze_image_skips_tiled_fallback_by_default(self):
         config = PipelineConfig(vehicle_weights="test")
@@ -213,6 +249,31 @@ class PlateImageTests(unittest.TestCase):
         self.assertTrue(result["accepted"])
         self.assertEqual(result["text"], "29A12345")
         self.assertAlmostEqual(result["score"], 0.99)
+
+    def test_unverified_format_remains_visible_as_a_review_candidate(self):
+        result = _crop_result(np.zeros((40, 140, 3), np.uint8), {
+            "text": "ABCDEFG", "score": .99, "accepted": True, "format_status": "unverified",
+        }, "none")
+        vehicle = result["vehicles"][0]
+        self.assertEqual(vehicle["plate_text"], "ABCDEFG")
+        self.assertEqual(vehicle["plate_format_status"], "unverified")
+        self.assertTrue(vehicle["ocr_accepted"])
+        self.assertFalse(vehicle["accepted"])
+        self.assertEqual(result["summary"]["plates_accepted"], 0)
+
+    def test_scene_ocr_with_unverified_format_is_not_auto_accepted(self):
+        config = PipelineConfig(vehicle_weights="test", min_plate_sharpness=0)
+        models = {"config": config, "plate": _Plate(), "recognizer": _UnverifiedRecognizer()}
+        with patch("vehicle_ai.plate_image._full_image_plates", return_value=[
+            ((20, 80, 160, 120), .9, None),
+        ]):
+            result = analyze_image(self.sharp_scene(), models, normalize_options({}), preview="none")
+
+        vehicle = result["vehicles"][0]
+        self.assertEqual(vehicle["plate_text"], "ABCDEFG")
+        self.assertEqual(vehicle["plate_format_status"], "unverified")
+        self.assertFalse(vehicle["accepted"])
+        self.assertEqual(vehicle["status"], "Định dạng biển cần xác nhận")
 
     def test_fast_ocr_limits_retries_for_landscape_plates(self):
         class CountingRecognizer(_VariantRecognizer):

@@ -322,6 +322,7 @@ def create_app(store=None):
                             plate_result = locate_plate(
                                 plate_model, vimg,
                                 imgsz=cfg.plate_imgsz,
+                                confidence=cfg.plate_confidence,
                                 lower_fraction=cfg.plate_lower_fraction,
                             )
                             if plate_result:

@@ -301,6 +301,10 @@ function renderEvents(rows) {
     if (row.confidence_status === "low") {
       card.append(node("p", "⚠ Độ tin cậy thấp · Cần kiểm tra ảnh, biển số chưa được xác nhận", "low-confidence"));
     }
+    if (row.plate_format_status === "unverified"
+        || row.plate_decision?.unmet?.includes("format_review")) {
+      card.append(node("p", "Định dạng OCR chưa xác minh · Chuỗi được giữ lại để đối chiếu, không tự động chốt", "low-confidence"));
+    }
     const meta = node("div", undefined, "metadata");
     let time = `${Number(row["Xuất hiện (giây)"] || 0).toFixed(1)}s`;
     if (row["Kết thúc (giây)"] != null) time += ` → ${Number(row["Kết thúc (giây)"]).toFixed(1)}s`;
@@ -317,7 +321,7 @@ function renderEvents(rows) {
     card.append(node("p", `Loại xe: ${decisions.vehicle_type?.confirmed ? "đã chốt" : "chưa chốt"} · Hãng: ${decisions.brand?.confirmed ? "đồng thuận trong các lớp model biết" : "chưa đồng thuận"}`, "details"));
     if (row.plate_decision?.best) {
       const decision = row.plate_decision;
-      const reasons = {reads: "số lần đọc", score: "tổng điểm", mean: "điểm trung bình", margin: "cách biệt", share: "tỷ lệ phiếu", image_quality: "chất lượng ảnh"};
+      const reasons = {reads: "số lần đọc", score: "tổng điểm", mean: "điểm trung bình", margin: "cách biệt", share: "tỷ lệ phiếu", image_quality: "chất lượng ảnh", format_review: "định dạng cần xác nhận"};
       card.append(node("p", `Phiếu biển: ${decision.reads} lần · Tổng ${decision.score} · TB ${decision.mean} · Cách biệt ${decision.margin} · Tỷ lệ ${(decision.share * 100).toFixed(0)}%`
         + (decision.unmet?.length ? ` · Chưa đạt: ${decision.unmet.map(key => reasons[key] || key).join(", ")}` : ""), "details"));
     }
@@ -456,7 +460,7 @@ async function refresh() {
     }
     const threshold = diagnostic.thresholds || {};
     $("#threshold-summary").textContent = threshold.detector_confidence != null
-      ? `Ngưỡng: conf xe ${threshold.detector_confidence} · xe ≥ ${threshold.min_vehicle_width}px · detector biển ${threshold.plate_imgsz}px · vùng dưới ${threshold.plate_lower_fraction} · quét toàn xe mỗi ${threshold.plate_full_scan_interval} lần · biển ≥ ${threshold.min_plate_width}px · nét ≥ ${threshold.min_plate_sharpness} · ảnh ≥ ${threshold.min_image_quality} · detect ≥ ${threshold.min_evidence_detection} · OCR ≥ ${threshold.min_evidence_ocr} · chốt ${threshold.plate_confirm_reads}/${threshold.plate_confirm_score}/${threshold.plate_confirm_mean}/${threshold.plate_confirm_margin}. Các ngưỡng này chưa được hiệu chỉnh bằng ground truth.`
+      ? `Ngưỡng: conf xe ${threshold.detector_confidence} · detector biển ${threshold.plate_confidence} · xe ≥ ${threshold.min_vehicle_width}px · kích thước detector biển ${threshold.plate_imgsz}px · vùng dưới ${threshold.plate_lower_fraction} · quét toàn xe mỗi ${threshold.plate_full_scan_interval} lần · biển ≥ ${threshold.min_plate_width}px · nét ≥ ${threshold.min_plate_sharpness} · ảnh ≥ ${threshold.min_image_quality} · detect ≥ ${threshold.min_evidence_detection} · OCR ≥ ${threshold.min_evidence_ocr} · chốt ${threshold.plate_confirm_reads}/${threshold.plate_confirm_score}/${threshold.plate_confirm_mean}/${threshold.plate_confirm_margin}. Các ngưỡng này chưa được hiệu chỉnh bằng ground truth.`
       : "Chưa có thông số ngưỡng.";
     const seenReasons = reasonParts(diagnostic.rejections, diagnostic.rejection_detail);
     $("#rejection-summary").textContent = seenReasons.length

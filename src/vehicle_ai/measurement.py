@@ -93,6 +93,8 @@ def compact_result(result):
             "plate_text": item.get("plate_text", ""),
             "plate_score": item.get("plate_score", 0),
             "plate_confidence": item.get("plate_confidence", 0),
+            "plate_format_status": item.get("plate_format_status", ""),
+            "ocr_accepted": bool(item.get("ocr_accepted")),
             "ocr_variant": item.get("ocr_variant", ""),
             "accepted": bool(item.get("accepted")),
             "bbox": item.get("bbox"),

@@ -46,7 +46,7 @@ def best_box(model, image, threshold, **options):
     return max(boxes, key=lambda box: float(box.conf.item()), default=None)
 
 
-def locate_plate(model, image, previous=None, *, imgsz=320, lower_fraction=1.0,
+def locate_plate(model, image, previous=None, *, imgsz=320, confidence=0.5, lower_fraction=1.0,
                  padding=0.3, full_scan=False):
     height, width = image.shape[:2]
     regions = []
@@ -68,7 +68,7 @@ def locate_plate(model, image, previous=None, *, imgsz=320, lower_fraction=1.0,
         x1, y1, x2, y2 = region
         if x2 <= x1 or y2 <= y1:
             continue
-        box = best_box(model, image[y1:y2, x1:x2], .50, imgsz=imgsz)
+        box = best_box(model, image[y1:y2, x1:x2], confidence, imgsz=imgsz)
         if box is not None:
             px1, py1, px2, py2 = box.xyxy[0].tolist()
             if region != (0, 0, width, height) and min(
@@ -81,10 +81,12 @@ def locate_plate(model, image, previous=None, *, imgsz=320, lower_fraction=1.0,
 
 def apply_plate_read(vehicle, diagnostic, ocr):
     vehicle.plate_ocr_score = float(ocr["score"])
+    format_status = ocr.get("format_status", "unverified")
     diagnostic.update(text=ocr["text"], score=ocr["score"],
+                      plate_format_status=format_status,
                       status="Đọc được biển" if ocr["accepted"] else "Có biển nhưng OCR chưa đạt ngưỡng")
     if ocr["accepted"]:
-        vehicle.add_plate(ocr["text"], ocr["score"])
+        vehicle.add_plate(ocr["text"], ocr["score"], format_status)
     else:
         vehicle.reject("ocr_rejected", f"{ocr['text']} ({float(ocr['score']):.2f})")
     sample = diagnostic.get("_plate_sample")
@@ -92,6 +94,7 @@ def apply_plate_read(vehicle, diagnostic, ocr):
         sample["recognized_plate"] = ocr["text"] if ocr["accepted"] else ""
         sample["ocr_text"] = ocr["text"]
         sample["ocr_score"] = float(ocr["score"])
+        sample["plate_format_status"] = format_status
         sample["quality_score"] = round(sample.get("visual_quality_score", sample["quality_score"])
                                         * float(ocr["score"]), 6)
         sample["_score"] = sample["quality_score"]
@@ -118,6 +121,7 @@ def recognize_vehicle(
     plate_full_scan_interval=5, ocr_top_k=4, pending_ocr=None,
     quality_options=None,
     skip_plate=False,
+    plate_confidence=0.5,
 ):
     diagnostic = {"status": "Không có ảnh xe", "image": None, "text": "", "score": 0.0}
     previous = vehicle.plate_box
@@ -142,7 +146,8 @@ def recognize_vehicle(
         return diagnostic
     vehicle.plate_searches += 1
     plate = locate_plate(
-        plate_model, image, previous, imgsz=plate_imgsz, lower_fraction=plate_lower_fraction,
+        plate_model, image, previous, imgsz=plate_imgsz, confidence=plate_confidence,
+        lower_fraction=plate_lower_fraction,
         padding=plate_reuse_padding, full_scan=vehicle.plate_searches % plate_full_scan_interval == 0,
     )
     if plate is None:

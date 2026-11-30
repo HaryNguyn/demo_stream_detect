@@ -68,6 +68,7 @@ class PipelineConfig:
     # xe máy 1 hàng 21×14.5=1.45, xe tải 52×11=4.73.
     # [2.0, 3.5] cho điểm biển thật cao hơn và loại hình vuông/dọc tốt hơn.
     quality_expected_ratios: list[float] = field(default_factory=lambda: [2.0, 3.5])
+    plate_confidence: float = 0.5
 
     def __post_init__(self):
         self.device = str(self.device)
@@ -80,6 +81,8 @@ class PipelineConfig:
                 raise ValueError(f"{name} phải > 0.")
         if not 0 < self.detector_confidence <= 1:
             raise ValueError("detector_confidence phải nằm trong (0, 1].")
+        if not 0 < self.plate_confidence <= 1:
+            raise ValueError("plate_confidence phải nằm trong (0, 1].")
         if self.ocr_engine not in {"cct", "crnn", "none"}:
             raise ValueError("ocr_engine phải là cct, crnn hoặc none.")
         for name in ("detector_imgsz", "max_recognitions_per_frame", "plate_confirm_reads",

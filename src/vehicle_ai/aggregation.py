@@ -1,6 +1,7 @@
 """Bounded multi-frame evidence and recognition aggregation."""
 from dataclasses import dataclass, field
 from .consensus import decide
+from .plate_format import plate_format_status
 
 MAX_PLATE_SAMPLES = 30
 MAX_PLATE_CANDIDATES = 20
@@ -51,6 +52,7 @@ class Vehicle:
     plate_decision: dict = field(default_factory=dict)
     rejections: dict[str, int] = field(default_factory=dict)
     rejection_detail: dict[str, str] = field(default_factory=dict)
+    plate_format_votes: dict[str, list[str]] = field(default_factory=dict)
 
     def reject(self, reason, detail=""):
         self.rejections[reason] = self.rejections.get(reason, 0) + 1
@@ -61,14 +63,20 @@ class Vehicle:
         scores = self.plates[plate]
         return sum(scores), len(scores), max(scores)
 
-    def add_plate(self, value, score):
+    def add_plate(self, value, score, format_status=None):
         if self.confirmed_plate:
             return
+        format_status = format_status or plate_format_status(value)
         scores = self.plates.setdefault(value, [])
         scores.append(score)
         self.plates[value] = scores[-MAX_PLATE_SAMPLES:]
+        formats = self.plate_format_votes.setdefault(value, [])
+        formats.append(format_status)
+        self.plate_format_votes[value] = formats[-MAX_PLATE_SAMPLES:]
         if len(self.plates) > MAX_PLATE_CANDIDATES:
-            del self.plates[min(self.plates, key=self.plate_rank)]
+            dropped = min(self.plates, key=self.plate_rank)
+            del self.plates[dropped]
+            self.plate_format_votes.pop(dropped, None)
 
     def confirm_plate(self, min_reads, min_score, min_mean, min_margin=1.0, min_share=0.0,
                       image_ready=True):
@@ -77,6 +85,10 @@ class Vehicle:
         self.plate_decision = decide(self.vote_summaries()["plate"], min_reads=min_reads,
                                      min_score=min_score, min_mean=min_mean,
                                      min_margin=min_margin, min_share=min_share)
+        best = self.plate_decision["best"]
+        if best and "standard" not in self.plate_format_votes.get(best, []):
+            self.plate_decision["confirmed"] = False
+            self.plate_decision["unmet"].append("format_review")
         if not image_ready:
             self.plate_decision["confirmed"] = False
             self.plate_decision["unmet"].append("image_quality")
@@ -127,6 +139,14 @@ class Vehicle:
     def row(self, camera, track_id, *, min_image_quality=None, min_detection=0.0, min_ocr=0.0,
             top_k=TOP_SAMPLES, keep_low_confidence=False):
         plate = max(self.plates, key=self.plate_rank) if self.plates else ""
+        plate_format_status = (
+            "standard" if "standard" in self.plate_format_votes.get(plate, [])
+            else "unverified" if plate else ""
+        )
+        plate_formats = {
+            text: ("standard" if "standard" in formats else "unverified")
+            for text, formats in self.plate_format_votes.items()
+        }
         detected = select_top_samples(self.detected_samples)
         plates = select_top_samples(self.plate_samples)
         if min_image_quality is not None:
@@ -167,6 +187,8 @@ class Vehicle:
             "Loại xe": max(self.scores, key=self.scores.get) if self.scores else "",
             "Hãng": self.brand, "Điểm hãng": round(self.brand_score, 4),
             "Biển số": plate, "Điểm biển": round(max(self.plates[plate]), 4) if plate else 0.0,
+            "plate_format_status": plate_format_status,
+            "plate_format_votes": plate_formats,
             "Ảnh xe": best_detected,
             "Ảnh biển số": best_plate,
             "confidence_status": "confirmed" if self.confirmed_plate and qualified_plate else "low",

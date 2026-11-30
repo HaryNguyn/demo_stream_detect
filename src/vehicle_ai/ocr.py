@@ -1,8 +1,11 @@
 """OCR adapters and plate text normalization."""
+
 import cv2
 import numpy as np
 import onnxruntime as ort
 import yaml
+
+from .plate_format import plate_format_status
 
 PLATE_CHARACTERS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
 
@@ -30,11 +33,15 @@ def inspect_plates(recognizer, images):
 
 
 def inspect_predictions(results):
-    best = {"text": "", "score": 0.0, "accepted": False}
+    best = {"text": "", "score": 0.0, "accepted": False, "format_status": "unverified"}
     for result in results:
         plate = "".join(c for c in result["rec_text"].upper() if c in PLATE_CHARACTERS)
         score = float(result["rec_score"])
-        candidate = {"text": plate, "score": score, "accepted": 5 <= len(plate) <= 11 and score >= 0.65}
+        candidate = {
+            "text": plate, "score": score,
+            "accepted": 5 <= len(plate) <= 11 and score >= 0.65,
+            "format_status": plate_format_status(plate),
+        }
         if candidate["accepted"]:
             return candidate
         if score >= best["score"]:

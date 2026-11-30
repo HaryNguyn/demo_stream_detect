@@ -14,7 +14,7 @@ from ultralytics.engine.results import Results
 from vehicle_ai.aggregation import Vehicle
 from vehicle_ai.config import PipelineConfig
 from vehicle_ai.inference import draw_anpr_preview, draw_recognition, locate_plate, recognize_vehicle
-from vehicle_ai.ocr import VietnamesePlateRecognizer
+from vehicle_ai.ocr import VietnamesePlateRecognizer, inspect_predictions
 from vehicle_ai.roi import center_in_roi, validate_roi
 from vehicle_ai.session import RecognitionSession
 from vehicle_ai.storage import ExperimentWriter
@@ -166,9 +166,10 @@ class ROIBatchTests(unittest.TestCase):
         found = Results(image, path="", names={0: "plate"},
                         boxes=torch.tensor([[10, 20, 90, 40, .9, 0]]))
         model.predict.side_effect = [[found]]
-        coords, _ = locate_plate(model, image, lower_fraction=.5)
+        coords, _ = locate_plate(model, image, lower_fraction=.5, confidence=.1)
         self.assertEqual(coords, (10, 120, 90, 140))
         self.assertEqual(model.predict.call_args.args[0].shape[:2], (100, 300))
+        self.assertEqual(model.predict.call_args.kwargs["conf"], .1)
         model.predict.reset_mock()
         model.predict.side_effect = [[empty], [found]]
         coords, _ = locate_plate(model, image, lower_fraction=.5)
@@ -272,6 +273,15 @@ class RecognitionBudgetTests(unittest.TestCase):
         self.assertEqual(session.seen_at[1], 3.5)
         self.assertEqual(session.finalize()[0]["Biển số"], "29A12345")
 
+    def test_plate_detector_confidence_is_passed_separately_from_vehicle_threshold(self):
+        session, frame = self.session(
+            [[0, 0, 200, 200, 1, .9, 2]], plate_confidence=.1, detector_confidence=.7,
+        )
+        with patch("vehicle_ai.session.recognize_vehicle", return_value={"status": "waiting"}) as read:
+            session.feed(frame, 0)
+        self.assertEqual(read.call_args.kwargs["plate_confidence"], .1)
+        self.assertEqual(session.config.detector_confidence, .7)
+
     def test_conflicting_or_low_confidence_votes_do_not_confirm(self):
         vehicle = Vehicle(0)
         for text in ("29A12345", "29A12346"):
@@ -279,6 +289,20 @@ class RecognitionBudgetTests(unittest.TestCase):
                 vehicle.add_plate(text, .95)
         vehicle.confirm_plate(3, 3, .85)
         self.assertEqual(vehicle.confirmed_plate, "")
+
+    def test_unverified_ocr_format_is_preserved_but_cannot_auto_confirm(self):
+        read = inspect_predictions([{"rec_text": "ABCDEFG", "rec_score": .99}])
+        self.assertTrue(read["accepted"])
+        self.assertEqual(read["format_status"], "unverified")
+        vehicle = Vehicle(0)
+        for _ in range(3):
+            vehicle.add_plate(read["text"], read["score"], read["format_status"])
+        vehicle.confirm_plate(3, 2, .8)
+        row = vehicle.row("cam", 1)
+        self.assertEqual(vehicle.confirmed_plate, "")
+        self.assertIn("format_review", vehicle.plate_decision["unmet"])
+        self.assertEqual(row["Biển số"], "ABCDEFG")
+        self.assertEqual(row["plate_format_status"], "unverified")
         for _ in range(10):
             vehicle.add_plate("29A12345", .5)
         vehicle.confirm_plate(3, 3, .85)
@@ -299,6 +323,7 @@ class RecognitionBudgetTests(unittest.TestCase):
 
     def test_invalid_budget_configuration(self):
         for options in ({"max_recognitions_per_frame": 0}, {"min_vehicle_width": -1},
+                        {"plate_confidence": 0}, {"plate_confidence": float("nan")},
                         {"plate_confirm_score": float("nan")}, {"detector_half": True},
                         {"plate_confirm_reads": 1.5}, {"plate_confirm_mean": 0}):
             with self.subTest(options=options), self.assertRaises(ValueError):

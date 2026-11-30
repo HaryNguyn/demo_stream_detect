@@ -7,6 +7,7 @@ import re
 from .evidence import IMAGE_FIELDS, save_event_images
 from .consensus import classification_decisions, decide, merge_votes
 from .config import PipelineConfig
+from .plate_format import plate_format_status as classify_plate_format
 
 
 def identity_key(row):
@@ -93,6 +94,22 @@ class EvidenceRecorder:
         row["vote_summaries"] = summaries
         row["plate_votes"] = {name: round(values["score"], 4) for name, values in summaries.get("plate", {}).items()}
         row["brand_votes"] = {name: round(values["score"], 4) for name, values in summaries.get("brand", {}).items()}
+        format_votes = {}
+        for source in (previous or {}, row):
+            source_formats = source.get("plate_format_votes") or {}
+            if not source_formats and source.get("Biển số"):
+                source_formats = {
+                    source["Biển số"]: source.get("plate_format_status")
+                    or classify_plate_format(str(source["Biển số"])),
+                }
+            for text, status in source_formats.items():
+                if status == "standard" or text not in format_votes:
+                    format_votes[text] = status
+        row["plate_format_votes"] = format_votes
+        row["plate_format_status"] = format_votes.get(
+            row.get("Biển số"),
+            classify_plate_format(str(row.get("Biển số") or "")),
+        )
         row["classification_status"] = classification_decisions(summaries, self.config)
         for name, field in (("vehicle_type", "Loại xe"), ("brand", "Hãng")):
             decision = row["classification_status"][name]
@@ -105,6 +122,17 @@ class EvidenceRecorder:
             decision = decide(summaries["plate"], min_reads=config.plate_confirm_reads,
                               min_score=config.plate_confirm_score, min_mean=config.plate_confirm_mean,
                               min_margin=config.plate_confirm_margin, min_share=config.plate_confirm_share)
+            best_format = format_votes.get(
+                decision["best"], classify_plate_format(str(decision["best"] or "")),
+            )
+            if best_format != "standard":
+                decision["confirmed"] = False
+                if "format_review" not in decision["unmet"]:
+                    decision["unmet"].append("format_review")
+                reasons["plate_format_unverified"] = max(
+                    reasons.get("plate_format_unverified", 0), 1,
+                )
+                details["plate_format_unverified"] = "OCR text retained for manual review"
             photos = [*row.get("Danh sách ảnh biển", []), *(previous or {}).get("images", {}).get("plate", [])]
             ready = any(
                 identity_key({"Biển số": sample.get("recognized_plate")})[1] == identity_key(row)[1]

@@ -5,7 +5,6 @@ video state, preview frames, stop event or event store owned by ``web.py``.
 """
 import base64
 import json
-import re
 from threading import Lock
 from time import perf_counter
 
@@ -14,11 +13,13 @@ import numpy as np
 
 from .inference import _ascii, _crisp_box, _panel, crop, encode_crop, optional_yolo
 from .ocr import inspect_plates
+from .plate_format import plate_format_status
 from .quality import plate_quality
 from .read_log import timed_stage
 from .web_models import prepare_models
 
 MAX_IMAGE_SIDE = 3000
+MIN_RECOVERY_CONFIDENCE = 0.01
 
 DEFAULT_OPTIONS = {
     "input_kind": "auto",
@@ -204,7 +205,7 @@ def _ocr_plate(recognizer, plate_image, *, fast=False):
 
 
 def _standard_plate(text):
-    return re.fullmatch(r"\d{2}[A-Z]{1,2}\d{4,6}", text) is not None
+    return plate_format_status(text) == "standard"
 
 
 def _read_scene_crop(recognizer, image, *, fast):
@@ -313,42 +314,47 @@ def _has_lane_inset(image):
             and gray[70:98, 68:73].mean() > 35 and gray[60:67, 76:98].mean() > 35)
 
 
-def _full_image_plates(plate_model, image, options, *, single_pass=False):
+def _full_image_plates(plate_model, image, options, *, single_pass=False, recovery=False):
     """Multi-scale whole-image plate scan; the video pipeline keeps its own logic."""
     found = []
     minimum_confidence = float(options["plate_conf"])
 
-    def scan(candidate, restore, rotation=None):
-        for box, confidence in find_plate_boxes(
-            plate_model, candidate, _detector_size(image, options), minimum_confidence,
+    def scan(candidate, restore, rotation=None, confidence=minimum_confidence):
+        for box, score in find_plate_boxes(
+            plate_model, candidate, _detector_size(image, options), confidence,
         ):
             mapped = _clamp_bbox(restore(box), image.shape)
             long_side, short_side = sorted((mapped[2] - mapped[0], mapped[3] - mapped[1]), reverse=True)
             if long_side >= 16 and short_side >= 8:
-                found.append((mapped, confidence, rotation))
+                found.append((mapped, score, rotation))
 
-    # In throughput mode the caller already retries at a second detector size.
-    # Avoid resizing the same scene three times at each size.
-    scales = (1.0,) if single_pass or options.get("ocr_effort") == "fast" else (1.0, 0.75, 0.55)
-    for scale in scales:
-        resized = (cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
-                   if scale != 1.0 else image)
-        scan(resized, lambda box: [value / scale for value in box])
-        if found:
-            break
-    height, width = image.shape[:2]
-    if not found and not single_pass:
-        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-        if cv2.mean(gray)[0] < 45:
-            lut = ((np.arange(256) / 255.0) ** .4 * 255).astype(np.uint8)
-            brightened = cv2.cvtColor(cv2.LUT(gray, lut), cv2.COLOR_GRAY2BGR)
-            scan(brightened, lambda box: box)
-    if not found and not single_pass and height > width:
-        scan(cv2.rotate(image, cv2.ROTATE_90_CLOCKWISE),
-             lambda box: (box[1], height - box[2], box[3], height - box[0]), cv2.ROTATE_90_CLOCKWISE)
-        if not found:
-            scan(cv2.rotate(image, cv2.ROTATE_90_COUNTERCLOCKWISE),
-                 lambda box: (width - box[3], box[0], width - box[1], box[2]), cv2.ROTATE_90_COUNTERCLOCKWISE)
+    if recovery:
+        if minimum_confidence > MIN_RECOVERY_CONFIDENCE:
+            scan(image, lambda box: box, confidence=MIN_RECOVERY_CONFIDENCE)
+    else:
+        # In throughput mode the caller already retries at a second detector size.
+        # Avoid resizing the same scene three times at each size.
+        scales = (1.0,) if single_pass or options.get("ocr_effort") == "fast" else (1.0, 0.75, 0.55)
+        for scale in scales:
+            resized = (cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+                       if scale != 1.0 else image)
+            scan(resized, lambda box: [value / scale for value in box])
+            if found:
+                break
+        height, width = image.shape[:2]
+        if not found and not single_pass:
+            gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+            if cv2.mean(gray)[0] < 45:
+                lut = ((np.arange(256) / 255.0) ** .4 * 255).astype(np.uint8)
+                brightened = cv2.cvtColor(cv2.LUT(gray, lut), cv2.COLOR_GRAY2BGR)
+                scan(brightened, lambda box: box)
+        if not found and not single_pass and height > width:
+            scan(cv2.rotate(image, cv2.ROTATE_90_CLOCKWISE),
+                 lambda box: (box[1], height - box[2], box[3], height - box[0]), cv2.ROTATE_90_CLOCKWISE)
+            if not found:
+                scan(cv2.rotate(image, cv2.ROTATE_90_COUNTERCLOCKWISE),
+                     lambda box: (width - box[3], box[0], width - box[1], box[2]),
+                     cv2.ROTATE_90_COUNTERCLOCKWISE)
     found.sort(key=lambda item: item[1], reverse=True)
     unique = []
     for box, confidence, rotation in found:
@@ -474,6 +480,15 @@ def analyze_image(image, models, options, *, preview="full"):
         if automatic and not detections:
             sizes.append(640 if size == 960 else 960)
             detections = _full_image_plates(models["plate"], image, {**options, "plate_imgsz": sizes[-1]})
+    if not detections:
+        if lane:
+            weak_detections = _full_image_plates(
+                models["plate"], region, options, recovery=True,
+            )
+            detections = [((x1 + left, y1 + top, x2 + left, y2 + top), confidence, rotation)
+                          for (x1, y1, x2, y2), confidence, rotation in weak_detections]
+        else:
+            detections = _full_image_plates(models["plate"], image, options, recovery=True)
     if (not detections and min(height, width) >= 480
             and options.get("scene_tiles") == "true"):
         tile_size = max(size, 960)
@@ -535,11 +550,13 @@ def analyze_image(image, models, options, *, preview="full"):
                     if (retry["accepted"], retry["score"]) > (read["accepted"], read["score"]):
                         plate_image, read = opposite, retry
             status = "Đọc được biển" if read["accepted"] else "Đã phát hiện biển, OCR chưa đọc được"
-        if (tiled_scan and read["accepted"]
+        if ((tiled_scan or confidence < float(options["plate_conf"])) and read["accepted"]
                 and (confidence < 0.25 or factors["sharpness"] < config.min_plate_sharpness)):
             read = {**read, "accepted": False}
             status = "OCR cần xác nhận"
         item = _crop_result(plate_image, read, preview)["vehicles"][0]
+        if read["accepted"] and item["plate_format_status"] == "unverified":
+            status = "Định dạng biển cần xác nhận"
         item.update(
             index=len(vehicles) + 1, plate_bbox=list(box), plate_detected=True,
             plate_confidence=round(confidence, 4),
@@ -584,17 +601,25 @@ def _crop_result(image, read, preview):
     height, width = image.shape[:2]
     encoded = encode_crop(image) if preview != "none" else None
     data = encoded["data"] if encoded else ""
+    format_status = read.get("format_status", plate_format_status(read["text"]))
+    accepted = bool(read["accepted"] and format_status == "standard")
+    status = (
+        "Định dạng biển cần xác nhận" if read["accepted"] and not accepted
+        else "OCR trên ảnh cắt" if accepted
+        else "OCR ảnh cắt chưa đạt ngưỡng"
+    )
     item = {
         "index": 1, "vehicle_type": "", "vehicle_confidence": 0, "brand": "", "brand_confidence": 0,
         "bbox": None, "plate_bbox": [0, 0, width, height], "plate_detected": False,
         "plate_confidence": None, "plate_text": read["text"], "plate_score": read["score"],
-        "accepted": read["accepted"], "ocr_variant": read.get("variant", "original"),
+        "accepted": accepted, "plate_format_status": format_status,
+        "ocr_accepted": bool(read["accepted"]), "ocr_variant": read.get("variant", "original"),
         "plate_image": "data:image/jpeg;base64," + data if data else "",
-        "status": "OCR trên ảnh cắt" if read["accepted"] else "OCR ảnh cắt chưa đạt ngưỡng",
+        "status": status,
     }
     return {"width": width, "height": height, "input_route": "crop", "vehicles": [item],
             "annotated": "", "summary": {"vehicles": 0, "plates_detected": 0,
-                                         "plates_accepted": int(read["accepted"])}}
+                                         "plates_accepted": int(accepted)}}
 
 
 def recognize_image(payload, options=None, *, preview="full"):

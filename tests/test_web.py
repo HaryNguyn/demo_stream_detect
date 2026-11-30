@@ -8,7 +8,8 @@ import unittest
 from io import BytesIO, StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 import cv2
 import numpy as np
@@ -32,9 +33,52 @@ class LocalWebTests(unittest.TestCase):
         for url in ("/", "/static/app.js"):
             with self.client.get(url) as response:
                 self.assertEqual(response.status_code, 200)
+                if url == "/":
+                    self.assertIn('name="plate_confidence"', response.get_data(as_text=True))
         self.assertEqual(self.client.get("/api/status").json["status"], "idle")
         self.assertEqual(self.client.get("/api/events").json, [])
         self.assertEqual(self.client.get("/api/frame").status_code, 404)
+
+    def test_analyze_frame_uses_plate_detector_confidence(self):
+        with patch("vehicle_ai.web.Thread") as thread:
+            response = self.client.post("/api/analyze", data={
+                "video": (BytesIO(b"video"), "sample.mp4"),
+            })
+        self.assertEqual(response.status_code, 202)
+        worker = thread.call_args.kwargs
+        self.addCleanup(worker["args"][-1].cleanup)
+        config = PipelineConfig(vehicle_weights="v", plate_confidence=.1)
+        plate_detector = Mock()
+
+        with (
+            patch("vehicle_ai.web_models.prepare_models",
+                  return_value=(config, None, plate_detector, None)),
+            patch("vehicle_ai.pipeline.analyze_video"),
+            patch("vehicle_ai.web.log_video_scan"),
+        ):
+            worker["target"](*worker["args"], **worker.get("kwargs", {}))
+
+        coordinates = Mock()
+        coordinates.tolist.return_value = [10, 10, 80, 70]
+        vehicle_box = Mock()
+        vehicle_box.xyxy = [coordinates]
+        vehicle_box.conf.item.return_value = .9
+        vehicle_box.cls.item.return_value = 2
+        vehicle_detector = Mock()
+        vehicle_detector.predict.return_value = [SimpleNamespace(
+            boxes=[vehicle_box], names={2: "car"},
+        )]
+        plate_detector.predict.return_value = [SimpleNamespace(boxes=[])]
+        ok, encoded = cv2.imencode(".jpg", np.zeros((80, 100, 3), np.uint8))
+        self.assertTrue(ok)
+
+        with patch("ultralytics.YOLO", return_value=vehicle_detector):
+            analyzed = self.client.post(
+                "/api/analyze-frame", data=encoded.tobytes(), content_type="image/jpeg",
+            )
+
+        self.assertEqual(analyzed.status_code, 200)
+        self.assertEqual(plate_detector.predict.call_args.kwargs["conf"], .1)
 
     def test_ip_camera_config_is_exposed(self):
         values = {

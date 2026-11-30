@@ -257,6 +257,14 @@ class SpeedPresetTests(unittest.TestCase):
         self.assertEqual(config.detector_frame_stride, 2)
         self.assertEqual(config.preview_fps, 12)
 
+    def test_manual_ui_plate_confidence_is_independent_and_configurable(self):
+        with patch("vehicle_ai.inference.optional_yolo", return_value=None):
+            config, _, _, _ = prepare_models({
+                "mode": "manual", "vehicle_weights": "v", "plate_confidence": "0.1",
+            })
+        self.assertEqual(config.detector_confidence, 0.2)
+        self.assertEqual(config.plate_confidence, 0.1)
+
 
 class EvidenceEncodingTests(unittest.TestCase):
     def test_full_evidence_list_skips_worse_encodes(self):

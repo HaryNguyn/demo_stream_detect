@@ -13,6 +13,7 @@ vehicle_classes:
   5: Xe buýt
   7: Xe tải
 detector_confidence: 0.2
+plate_confidence: 0.5
 sample_interval_seconds: 0.5
 track_timeout_seconds: 2.0
 # Recognition budget per inference frame (preview runs independently).

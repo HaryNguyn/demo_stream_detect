@@ -255,6 +255,32 @@ class CandidateConsensusTests(unittest.TestCase):
         self.assertIn("quality_below_threshold", row["rejection_reasons"])
         self.assertIn("plate_not_confirmed", row["rejection_reasons"])
 
+    def test_merged_unverified_winner_cannot_inherit_another_candidates_format(self):
+        config = PipelineConfig(
+            vehicle_weights="unused", plate_confirm_reads=2, plate_confirm_score=1,
+            plate_confirm_mean=.5, plate_confirm_margin=0, plate_confirm_share=0,
+        )
+        with TemporaryDirectory() as folder:
+            recorder = EvidenceRecorder(
+                EventStoreStub(), folder, min_quality=.5, min_detection=.6, min_ocr=.85,
+                config=config,
+            )
+            row = {
+                "Biển số": "29A12345", "plate_format_status": "standard",
+                "plate_format_votes": {"29A12345": "standard", "ABCDEFG": "unverified"},
+                "vote_summaries": {"plate": {
+                    "29A12345": {"score": 2, "count": 2, "confidence_sum": 2},
+                    "ABCDEFG": {"score": 4, "count": 4, "confidence_sum": 4},
+                }, "vehicle_type": {}, "brand": {}},
+                "source_track_ids": [2], "Danh sách ảnh biển": [photo(plate="29A12345")],
+            }
+
+            merged = recorder._merge_decisions(row, None)
+
+        self.assertEqual(merged["plate_decision"]["best"], "ABCDEFG")
+        self.assertFalse(merged["plate_decision"]["confirmed"])
+        self.assertIn("format_review", merged["plate_decision"]["unmet"])
+
     def test_unread_fallback_keeps_best_image_and_stays_separate_from_other_tracks(self):
         with TemporaryDirectory() as folder:
             store = EventStoreStub()

@@ -153,6 +153,9 @@ function vehicleCard(vehicle) {
   const facts = node("div", undefined, "metadata");
   facts.append(badge(`Biển #${vehicle.index}`));
   facts.append(badge(vehicle.accepted ? "Biển đã đọc" : "Chưa chốt"));
+  if (vehicle.plate_text && vehicle.plate_format_status === "unverified") {
+    facts.append(badge("Định dạng cần xác nhận"));
+  }
   card.append(facts);
   const details = node("div", undefined, "metric");
   details.append(
@@ -283,6 +286,7 @@ function primaryPrediction(vehicles) {
   return {
     plate: best?.plate_text || "",
     candidate: best ? "" : candidate?.plate_text || "",
+    formatStatus: (best || candidate)?.plate_format_status || "",
     score: vehicle?.plate_text ? vehicle.plate_score : null,
     detectionScore: vehicle?.plate_detected ? vehicle.plate_confidence : null,
     variant: vehicle?.ocr_variant || "",
@@ -423,6 +427,9 @@ function renderQueue() {
     prediction.append(node("strong", item.confirmedPlate || item.predicted?.plate
       || item.predicted?.candidate || "—"));
     if (statusForReview(item)) prediction.append(node("div", "OCR cần người xác nhận", "metric"));
+    if (item.predicted?.candidate && item.predicted?.formatStatus === "unverified") {
+      prediction.append(node("div", "Định dạng chưa xác minh · kiểm tra ảnh trước khi chốt", "metric"));
+    }
     if (item.confirmedPlate) prediction.append(node("div", "Đã xác nhận thủ công", "metric"));
     if (item.predicted?.detectionScore != null) {
       prediction.append(node("div", `Detect biển ${percent.format(item.predicted.detectionScore)}`, "metric"));
@@ -460,9 +467,9 @@ function renderQueue() {
       confirm.type = "button";
       confirm.onclick = () => {
         const plate = plateKey(reviewInput.value);
-        if (!/^\d{2}[A-Z]{1,2}\d{4,6}$/.test(plate)) {
+        if (!/^[A-Z0-9]{5,11}$/.test(plate)) {
           reviewInput.setAttribute("aria-invalid", "true");
-          message.textContent = "Biển chưa đúng định dạng. Hãy kiểm tra ảnh hoặc sửa ký tự.";
+          message.textContent = "Nhập 5–11 ký tự chữ/số rồi đối chiếu ảnh trước khi xác nhận.";
           return;
         }
         item.confirmedPlate = plate;
