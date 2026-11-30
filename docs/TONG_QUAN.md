@@ -27,7 +27,7 @@ Trong `vietnam-ocr.yaml`, detector xe và biển dùng đầu vào 640 px; ngân
 
 - `app.py`, `src/vehicle_ai/web.py`, `web_static/`: máy chủ Flask, API và giao diện HTML/CSS/JS.
 - Trong `src/vehicle_ai/`: `capture.py`, `pipeline.py`, `session.py` điều phối nguồn và track; `inference.py`, `ocr.py`, `aggregation.py`, `evidence.py` xử lý model, bỏ phiếu và bằng chứng; `persistence/mariadb.py` và `storage.py` lưu kết quả web và CLI.
-- `data/` chứa dữ liệu/nhãn/ROI; `runtime/` chứa dữ liệu sinh ra khi chạy; `scripts/` và `tests/` chứa công cụ đo và kiểm thử.
+- `data/` chứa dữ liệu/nhãn/ROI; `runtime/` chứa dữ liệu sinh ra khi chạy; `scripts/` và `tests/` chứa công cụ đo và kiểm thử. `scripts/analyze_logs.py` đọc log sự kiện và log quét video để thống kê lý do chưa chốt, quality gate và tốc độ.
 
 ## Giới hạn và nguồn tham khảo
 

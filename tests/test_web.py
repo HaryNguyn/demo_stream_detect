@@ -110,7 +110,7 @@ class LocalWebTests(unittest.TestCase):
         self.assertEqual(self.client.post("/api/stop").json["status"], "idle")
 
     def test_duration_limit_applies_only_to_stream_with_either_upload_speed(self):
-        for preset, stride, size in (("custom", 1, 640), ("auto", 1, 416), ("fast", 4, 640)):
+        for preset, stride, size in (("custom", 1, 640), ("auto", 3, 416), ("fast", 4, 640)):
             with self.subTest(preset=preset):
                 with patch("vehicle_ai.web.Thread") as thread:
                     response = self.client.post("/api/analyze", data={

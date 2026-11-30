@@ -74,19 +74,20 @@
     <details class="score-details"><summary>Thống kê biển số</summary>
     <div class="queue-table-wrap score-wrap">
       <table aria-label="Tỉ lệ nhận diện">
-        <thead><tr><th scope="col">Chỉ số</th><th scope="col">Ảnh đã chấm</th><th scope="col">Đúng</th><th scope="col">Sai</th><th scope="col">Không đọc được</th><th scope="col">Độ chính xác khi đọc được</th></tr></thead>
+        <thead><tr><th scope="col">Chỉ số</th><th scope="col">Ảnh có nhãn</th><th scope="col">Đúng</th><th scope="col">Sai</th><th scope="col">Không đọc được</th><th scope="col">Cần xác nhận</th><th scope="col">Độ chính xác khi đọc được</th></tr></thead>
         <tbody id="score-items"></tbody>
       </table>
     </div>
-    <p class="metric">Tỉ lệ đúng tính trên toàn bộ ảnh đã chấm, kể cả ảnh không đọc được. Độ chính xác khi đọc được = đúng / (đúng + sai). Mỗi ảnh có một kết quả chính.</p>
+    <p class="metric">Ảnh cần xác nhận chưa tính vào kết quả đúng/sai cho tới khi được xác nhận hoặc đánh dấu không đọc được. Độ chính xác khi đọc được = đúng / (đúng + sai). Mỗi ảnh có một kết quả chính.</p>
     </details>
     <div class="section-title table-toolbar">
       <h2>Chi tiết từng ảnh</h2>
       <div class="plate-actions">
-        <label class="table-filter">Lọc<select id="result-filter"><option value="all">Tất cả</option><option value="issues">Sai / không đọc được</option><option value="correct">Biển số đúng</option><option value="wrong">Biển số sai</option><option value="unread">Không đọc được biển</option><option value="unlabeled">Thiếu nhãn biển số</option><option value="error">Lỗi xử lý</option></select></label>
+        <label class="table-filter">Lọc<select id="result-filter"><option value="all">Tất cả</option><option value="issues">Sai / chưa xác nhận</option><option value="correct">Biển số đúng</option><option value="wrong">Biển số sai</option><option value="review">Cần xác nhận</option><option value="confirmed">Đã xác nhận</option><option value="unread">Không đọc được biển</option><option value="unlabeled">Thiếu nhãn biển số</option><option value="error">Lỗi xử lý</option></select></label>
         <button id="previous-page" type="button" aria-label="Trang trước">Trước</button>
         <span id="page-status" class="metric"></span>
         <button id="next-page" type="button" aria-label="Trang sau">Sau</button>
+        <button id="download-images" type="button">Tải ảnh chưa xác nhận</button>
       </div>
     </div>
     <div class="queue-table-wrap">

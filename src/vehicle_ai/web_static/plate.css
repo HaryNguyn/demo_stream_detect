@@ -73,6 +73,12 @@
 .queue-status-wrong, .queue-status-error {color: #a52032}
 .queue-status-running, .queue-status-unread {color: #795006}
 .queue-status-pending, .queue-status-unlabeled {color: #4c5e73}
+.queue-status-review {color: #8a4b00}
+.queue-status-confirmed {color: #14613b}
+.review-controls {display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px}
+.review-plate {min-width: 100px; width: 120px; padding: 6px}
+.review-plate[aria-invalid="true"] {border-color: #a52032}
+.review-message {max-width: 240px; margin: 6px 0 0}
 #result-dialog {background: #fff; border-color: #cdd8e6}
 #result-dialog .vehicle {background: #f7f9fc; border-color: #dce4ed}
 #result-dialog .plate {color: #213954}

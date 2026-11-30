@@ -9,7 +9,9 @@ import numpy as np
 
 from event_store_stub import EventStoreStub
 from vehicle_ai.config import PipelineConfig
-from vehicle_ai.plate_image import _full_image_plates, _ocr_plate, analyze_image, decode_image, normalize_options
+from vehicle_ai.plate_image import (
+    _full_image_plates, _ocr_plate, _tiled_image_plates, analyze_image, decode_image, normalize_options,
+)
 from vehicle_ai.web import create_app
 from vehicle_ai.plate_image import recognize_image
 
@@ -150,12 +152,61 @@ class PlateImageTests(unittest.TestCase):
     def test_auto_size_retries_at_other_resolution_but_fixed_size_does_not(self):
         models = {"config": PipelineConfig(vehicle_weights="test"), "plate": Mock(), "recognizer": None}
         image = np.zeros((120, 1350, 3), np.uint8)
-        for value, expected_sizes in [("auto", [960, 640]), ("640", [640])]:
+        for value, expected_sizes in [("auto", [640, 960, 640]), ("640", [640])]:
             with patch("vehicle_ai.plate_image._full_image_plates", return_value=[]) as scan:
                 options = normalize_options({"plate_imgsz": value, "input_kind": "scene"})
                 result = analyze_image(image, models, options, preview="none")
                 self.assertEqual([call.args[2]["plate_imgsz"] for call in scan.call_args_list], expected_sizes)
                 self.assertEqual(result["detector_sizes"], expected_sizes)
+
+    def test_tiled_plate_scan_maps_boxes_and_discards_tile_edge_fragments(self):
+        image = np.zeros((1000, 1000, 3), np.uint8)
+        with patch("vehicle_ai.plate_image.find_plate_boxes") as find:
+            find.side_effect = [
+                [([100, 100, 200, 140], .8)],
+                [([0, 100, 20, 140], .9)],
+                [([100, 0, 200, 40], .9)],
+                [],
+            ]
+            found = _tiled_image_plates(Mock(), image, normalize_options({}))
+
+        self.assertEqual(found, [((75, 90, 225, 150), .8, None)])
+        self.assertEqual(find.call_count, 4)
+        self.assertTrue(all(call.args[2] == 960 and call.args[3] == .01 for call in find.call_args_list))
+
+    def test_analyze_image_uses_enabled_tiled_fallback_and_holds_weak_detections_for_review(self):
+        config = PipelineConfig(vehicle_weights="test")
+        models = {"config": config, "plate": _Plate(), "recognizer": _Recognizer()}
+        image = cv2.resize(self.sharp_scene(), (800, 600), interpolation=cv2.INTER_NEAREST)
+
+        with (
+            patch("vehicle_ai.plate_image._full_image_plates", return_value=[]),
+            patch("vehicle_ai.plate_image._tiled_image_plates",
+                  return_value=[((20, 80, 160, 120), .1, None)]) as tiled,
+        ):
+            options = normalize_options({"scene_tiles": "true"})
+            result = analyze_image(image, models, options, preview="none")
+
+        self.assertEqual(result["summary"]["plates_detected"], 1)
+        self.assertEqual(result["summary"]["plates_accepted"], 0)
+        self.assertEqual(result["vehicles"][0]["plate_text"], "29A12345")
+        self.assertEqual(result["vehicles"][0]["status"], "OCR cần xác nhận")
+        tiled.assert_called_once()
+
+    def test_analyze_image_skips_tiled_fallback_by_default(self):
+        config = PipelineConfig(vehicle_weights="test")
+        models = {"config": config, "plate": _Plate(), "recognizer": _Recognizer()}
+        image = cv2.resize(self.sharp_scene(), (800, 600), interpolation=cv2.INTER_NEAREST)
+
+        with (
+            patch("vehicle_ai.plate_image._full_image_plates", return_value=[]),
+            patch("vehicle_ai.plate_image._tiled_image_plates",
+                  return_value=[((20, 80, 160, 120), .1, None)]) as tiled,
+        ):
+            result = analyze_image(image, models, normalize_options({}), preview="none")
+
+        self.assertEqual(result["summary"]["plates_detected"], 0)
+        tiled.assert_not_called()
 
     def test_ocr_plate_prefers_best_variant(self):
         result = _ocr_plate(_VariantRecognizer(), np.zeros((40, 140, 3), np.uint8))

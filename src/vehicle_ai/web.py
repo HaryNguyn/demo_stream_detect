@@ -58,7 +58,7 @@ def create_app(store=None):
             file_config = replace(config)
             if preset == "auto":
                 apply_speed_preset(file_config, "fast")
-            file_config.detector_frame_stride = 4 if preset == "fast" else 1
+            file_config.detector_frame_stride = {"auto": 3, "fast": 4}.get(preset, 1)
             file_config.preview_fps = min(config.preview_fps, 4)
             playback_config = file_config if any(not is_url for _, _, is_url in sources) else config
             # Reuse the playback detector settings for interactive frame analysis.

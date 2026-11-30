@@ -20,11 +20,73 @@ const node = (tag, text, className) => {
 const badge = (text) => node("span", text, "badge");
 const meta = (label, value) => node("span", `${label}: ${value}`, "metric");
 
-function imageDownload(label, url, filename) {
-  const link = node("a", label, "action");
-  link.href = url;
-  link.download = filename;
-  return link;
+async function downloadImageSet() {
+  const images = queue.filter((item) =>
+    item.status === "done" && ["unread", "review"].includes(classify(item, "plate")));
+  if (!images.length) return;
+  const crcTable = Array.from({ length: 256 }, (_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    return c >>> 0;
+  });
+  const crc32 = (bytes) => {
+    let c = 0xffffffff;
+    for (const byte of bytes) c = crcTable[(c ^ byte) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const encoder = new TextEncoder();
+  const entries = [];
+  let offset = 0;
+  for (let i = 0; i < images.length; i++) {
+    const item = images[i];
+    const bytes = new Uint8Array(await item.file.arrayBuffer());
+    const name = encoder.encode(item.file.name || `anh-${i + 1}.jpg`);
+    const crc = crc32(bytes);
+    const local = new Uint8Array(30 + name.length + bytes.length);
+    const dv = new DataView(local.buffer);
+    dv.setUint32(0, 0x04034b50, true); dv.setUint16(4, 20, true); dv.setUint16(6, 0, true);
+    dv.setUint16(8, 0, true); dv.setUint32(14, crc, true); dv.setUint32(18, bytes.length, true);
+    dv.setUint32(22, bytes.length, true); dv.setUint16(26, name.length, true);
+    local.set(name, 30); local.set(bytes, 30 + name.length);
+    entries.push({ name, crc, size: bytes.length, offset });
+    offset += local.length;
+  }
+  const centralSize = entries.reduce((sum, entry) => sum + 46 + entry.name.length, 0);
+  const zip = new Uint8Array(offset + centralSize + 22);
+  let pos = 0;
+  for (let i = 0; i < images.length; i++) {
+    const item = images[i];
+    const bytes = new Uint8Array(await item.file.arrayBuffer());
+    const entry = entries[i];
+    const local = new Uint8Array(30 + entry.name.length + bytes.length);
+    const dv = new DataView(local.buffer);
+    dv.setUint32(0, 0x04034b50, true); dv.setUint16(4, 20, true); dv.setUint16(6, 0, true);
+    dv.setUint16(8, 0, true); dv.setUint32(14, entry.crc, true); dv.setUint32(18, bytes.length, true);
+    dv.setUint32(22, bytes.length, true); dv.setUint16(26, entry.name.length, true);
+    local.set(entry.name, 30); local.set(bytes, 30 + entry.name.length);
+    zip.set(local, pos); pos += local.length;
+  }
+  const centralStart = pos;
+  for (const entry of entries) {
+    const central = new Uint8Array(46 + entry.name.length);
+    const dv = new DataView(central.buffer);
+    dv.setUint32(0, 0x02014b50, true); dv.setUint16(4, 20, true); dv.setUint16(6, 20, true);
+    dv.setUint16(8, 0, true); dv.setUint16(10, 0, true);
+    dv.setUint32(16, entry.crc, true); dv.setUint32(20, entry.size, true);
+    dv.setUint32(24, entry.size, true); dv.setUint16(28, entry.name.length, true);
+    dv.setUint32(42, entry.offset, true);
+    central.set(entry.name, 46);
+    zip.set(central, pos); pos += central.length;
+  }
+  const end = new Uint8Array(22);
+  const endView = new DataView(end.buffer);
+  endView.setUint32(0, 0x06054b50, true); endView.setUint16(8, entries.length, true);
+  endView.setUint16(10, entries.length, true); endView.setUint32(12, centralSize, true);
+  endView.setUint32(16, centralStart, true);
+  zip.set(end, pos);
+  const url = URL.createObjectURL(new Blob([zip], { type: "application/zip" }));
+  const link = node("a", "", "action"); link.href = url; link.download = "tap-anh-nhan-dien.zip";
+  document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 const syncMode = () => {
@@ -112,7 +174,8 @@ const pageSize = 50;
 const categories = {plate: "Biển số"};
 const labels = {
   pending: "Chờ xử lý", running: "Đang xử lý", correct: "Đúng", wrong: "Sai",
-  unread: "Không đọc được", unlabeled: "Thiếu nhãn", error: "Lỗi xử lý",
+  unread: "Không đọc được", review: "Cần xác nhận", confirmed: "Đã xác nhận",
+  unlabeled: "Thiếu nhãn", error: "Lỗi xử lý",
 };
 const percent = new Intl.NumberFormat("vi-VN", {style: "percent", maximumFractionDigits: 1});
 const recentPreviews = new Map();
@@ -188,12 +251,19 @@ function expectedValue(item, field) {
   return /^\d{2}[A-Z]{1,2}\d{4,6}$/.test(plate) ? plate : "";
 }
 
+function statusForReview(item) {
+  return item.status === "done" && !item.confirmedPlate && !item.predicted?.plate
+    && Boolean(item.predicted?.candidate) && !item.reviewDismissed;
+}
+
 function classify(item, field) {
   if (item.status !== "done") return item.status;
   const expected = normalize(field, expectedValue(item, field));
-  const predicted = normalize(field, item.predicted?.[field] || "");
-  if (field === "plate" && !predicted) return "unread";
-  if (!expected) return "unlabeled";
+  const predicted = normalize(field, field === "plate"
+    ? item.confirmedPlate || item.predicted?.plate || ""
+    : item.predicted?.[field] || "");
+  if (field === "plate" && !predicted) return statusForReview(item) ? "review" : "unread";
+  if (!expected) return field === "plate" && item.confirmedPlate ? "confirmed" : "unlabeled";
   if (!predicted) return "unread";
   return expected === predicted ? "correct" : "wrong";
 }
@@ -204,9 +274,15 @@ function primaryPrediction(vehicles) {
     return !previous || Number(vehicle.plate_score || 0) > Number(previous.plate_score || 0)
       ? vehicle : previous;
   }, null);
-  const vehicle = best || vehicles[0];
+  const candidate = vehicles.reduce((previous, vehicle) => {
+    if (vehicle.accepted || !plateKey(vehicle.plate_text || "")) return previous;
+    return !previous || Number(vehicle.plate_score || 0) > Number(previous.plate_score || 0)
+      ? vehicle : previous;
+  }, null);
+  const vehicle = best || candidate || vehicles[0];
   return {
     plate: best?.plate_text || "",
+    candidate: best ? "" : candidate?.plate_text || "",
     score: vehicle?.plate_text ? vehicle.plate_score : null,
     detectionScore: vehicle?.plate_detected ? vehicle.plate_confidence : null,
     variant: vehicle?.ocr_variant || "",
@@ -216,10 +292,12 @@ function primaryPrediction(vehicles) {
 
 function updateQueueSummary() {
   const scores = Object.fromEntries(Object.keys(categories).map((field) =>
-    [field, {correct: 0, wrong: 0, unread: 0}]));
+    [field, {correct: 0, wrong: 0, unread: 0, review: 0}]));
   let done = 0;
   let errors = 0;
   let reads = 0;
+  let unreadCount = 0;
+  let review = 0;
   let elapsed = 0;
   let timed = 0;
   for (const item of queue) {
@@ -230,9 +308,15 @@ function updateQueueSummary() {
       elapsed += item.result.elapsed_ms;
       timed += 1;
     }
-    if (item.predicted.plate) reads += 1;
+    const status = classify(item, "plate");
+    if (item.predicted.plate || item.confirmedPlate) reads += 1;
+    if (status === "unread") unreadCount += 1;
+    if (status === "review") review += 1;
     for (const field of Object.keys(categories)) {
-      if (normalize(field, expectedValue(item, field))) scores[field][classify(item, field)] += 1;
+      if (normalize(field, expectedValue(item, field))
+          && Object.prototype.hasOwnProperty.call(scores[field], status)) {
+        scores[field][status] += 1;
+      }
     }
   }
 
@@ -240,8 +324,8 @@ function updateQueueSummary() {
   progress.max = Math.max(1, queue.length);
   progress.value = done + errors;
   $("#queue-summary").textContent = `${done + errors}/${queue.length} đã xử lý · ${reads}/${done} ảnh đọc được biển (${done ? percent.format(reads / done) : "—"}) · ${errors} lỗi`;
-  const {correct, wrong, unread} = scores.plate;
-  const graded = correct + wrong + unread;
+  const {correct, wrong, unread: scoreUnread} = scores.plate;
+  const graded = correct + wrong + scoreUnread;
   const wallMs = runElapsed + (runStarted === null ? 0 : performance.now() - runStarted);
   const kpis = [
     ["Ảnh đã xử lý", `${done + errors}/${queue.length}`],
@@ -249,7 +333,8 @@ function updateQueueSummary() {
     ["Đúng / ảnh đã chấm", graded ? percent.format(correct / graded) : "—"],
     ["Chính xác khi đọc được", correct + wrong ? percent.format(correct / (correct + wrong)) : "—"],
     ["Đọc sai", wrong],
-    ["Không đọc được", done - reads],
+    ["Không đọc được", unreadCount],
+    ["Cần xác nhận", review],
     ["Lỗi xử lý", errors],
     ["Máy chủ · ms/ảnh thành công", timed ? Math.round(elapsed / timed) : "-"],
     ["Toàn lô · ảnh xử lý thành công/giây", wallMs
@@ -261,17 +346,21 @@ function updateQueueSummary() {
     return card;
   }));
   $("#export-csv").disabled = done + errors === 0;
+  $("#download-images").disabled = !queue.some((item) =>
+    item.status === "done" && ["unread", "review"].includes(classify(item, "plate")));
   const rows = Object.entries(categories).map(([field, name]) => {
     const row = node("tr");
     const label = node("th", name);
     label.scope = "row";
-    const {correct, wrong, unread} = scores[field];
+    const {correct, wrong, unread, review} = scores[field];
     const read = correct + wrong;
-    const total = read + unread;
+    const total = read + unread + review;
+    const graded = read + unread;
     row.append(label, node("td", total));
     for (const count of [correct, wrong, unread]) {
-      row.append(node("td", total ? `${count} · ${percent.format(count / total)}` : "—"));
+      row.append(node("td", graded ? `${count} · ${percent.format(count / graded)}` : "—"));
     }
+    row.append(node("td", review));
     row.append(node("td", read ? percent.format(correct / read) : "—"));
     return row;
   });
@@ -284,7 +373,8 @@ function renderQueue() {
   const filter = $("#result-filter").value;
   const items = filter === "all" ? queue : queue.filter((item) =>
     filter === "unlabeled" ? item.status === "done" && !plateKey(expectedValue(item, "plate"))
-      : filter === "issues" ? ["wrong", "unread"].includes(classify(item, "plate"))
+      : filter === "confirmed" ? item.status === "done" && Boolean(item.confirmedPlate)
+      : filter === "issues" ? ["wrong", "unread", "review"].includes(classify(item, "plate"))
       : classify(item, "plate") === filter);
   const pages = Math.max(1, Math.ceil(items.length / pageSize));
   page = Math.min(page, pages - 1);
@@ -330,7 +420,10 @@ function renderQueue() {
       const region = item.result.detector_region === "lane" ? "Vùng làn" : "Toàn ảnh";
       prediction.append(node("div", `${region} · ${item.result.detector_sizes.join(" → ")} px`, "metric"));
     }
-    prediction.append(node("strong", item.predicted?.plate || "—"));
+    prediction.append(node("strong", item.confirmedPlate || item.predicted?.plate
+      || item.predicted?.candidate || "—"));
+    if (statusForReview(item)) prediction.append(node("div", "OCR cần người xác nhận", "metric"));
+    if (item.confirmedPlate) prediction.append(node("div", "Đã xác nhận thủ công", "metric"));
     if (item.predicted?.detectionScore != null) {
       prediction.append(node("div", `Detect biển ${percent.format(item.predicted.detectionScore)}`, "metric"));
     }
@@ -350,15 +443,50 @@ function renderQueue() {
     expected.append(input);
 
     const status = classify(item, "plate");
-    if (status === "unread" || status === "wrong") {
-      photo.append(imageDownload("Tải ảnh gốc", tableUrls.get(item), item.file.name));
-      if (item.predicted?.crop && item.result?.input_route === "scene") {
-        crop.append(imageDownload("Tải vùng detect", item.predicted.crop, `${item.file.name}-detect.jpg`));
-      }
-    }
-    const statusCell = node("td", labels[status], `queue-status queue-status-${status}`);
+    const statusCell = node("td", undefined, `queue-status queue-status-${status}`);
+    statusCell.append(node("div", labels[status]));
     statusCell.title = item.error || "";
     if (status === "unlabeled") statusCell.textContent = "Đọc được · thiếu nhãn";
+    if (status === "review") {
+      const reviewInput = node("input", undefined, "review-plate");
+      reviewInput.type = "text";
+      reviewInput.value = item.predicted.candidate;
+      reviewInput.autocomplete = "off";
+      reviewInput.setAttribute("aria-label", `Xác nhận hoặc sửa biển số cho ảnh ${item.name}`);
+      const message = node("p", "Đối chiếu ảnh gốc trước khi xác nhận.", "metric review-message");
+      message.setAttribute("role", "status");
+      const actions = node("div", undefined, "review-controls");
+      const confirm = node("button", "Xác nhận biển");
+      confirm.type = "button";
+      confirm.onclick = () => {
+        const plate = plateKey(reviewInput.value);
+        if (!/^\d{2}[A-Z]{1,2}\d{4,6}$/.test(plate)) {
+          reviewInput.setAttribute("aria-invalid", "true");
+          message.textContent = "Biển chưa đúng định dạng. Hãy kiểm tra ảnh hoặc sửa ký tự.";
+          return;
+        }
+        item.confirmedPlate = plate;
+        item.reviewDismissed = false;
+        updateQueueSummary();
+      };
+      const dismiss = node("button", "Không đọc được");
+      dismiss.type = "button";
+      dismiss.onclick = () => {
+        item.reviewDismissed = true;
+        updateQueueSummary();
+      };
+      actions.append(confirm, dismiss);
+      statusCell.append(reviewInput, actions, message);
+    }
+    if (status === "unread" && item.reviewDismissed && item.predicted?.candidate) {
+      const restore = node("button", "Khôi phục xác nhận");
+      restore.type = "button";
+      restore.onclick = () => {
+        item.reviewDismissed = false;
+        updateQueueSummary();
+      };
+      statusCell.append(restore);
+    }
     row.append(node("td", item.number), photo, node("td", item.name),
       crop, prediction, expected, statusCell,
       node("td", item.result?.elapsed_ms == null ? "—" : Math.round(item.result.elapsed_ms)));
@@ -432,7 +560,6 @@ function renderResult(item, result, regenerated = false) {
   originalImage.alt = `Ảnh gốc ${item.name}`;
   originalImage.loading = "lazy";
   original.append(originalImage);
-  original.append(imageDownload("Tải ảnh gốc", previewUrl, item.file.name));
   previews.append(original);
 
   if (result.annotated) {
@@ -443,7 +570,6 @@ function renderResult(item, result, regenerated = false) {
     annotatedImage.alt = `Ảnh đã nhận diện ${item.name}`;
     annotatedImage.loading = "lazy";
     annotated.append(annotatedImage);
-    annotated.append(imageDownload("Tải ảnh đánh dấu", annotatedImage.src, `${item.file.name}-detect-toan-canh.jpg`));
     previews.append(annotated);
   }
   section.append(previews);
@@ -472,7 +598,48 @@ function renderResult(item, result, regenerated = false) {
     section.append(node("p", "Không tìm thấy biển số trong ảnh.", "metric"));
   } else if (vehicles.length) {
     const grid = node("div", undefined, "vehicle-grid");
-    vehicles.forEach((vehicle) => grid.append(vehicleCard(vehicle)));
+    vehicles.forEach((vehicle) => {
+      const card = vehicleCard(vehicle);
+      if (vehicle.plate_detected && !vehicle.accepted && vehicle.plate_bbox) {
+        const button = node("button", "Đọc lại vùng biển");
+        button.type = "button";
+        const message = node("p", "Thử OCR đầy đủ trên vùng đã phát hiện, không cần tải lại ảnh.", "metric");
+        message.setAttribute("role", "status");
+        button.onclick = async () => {
+          button.disabled = true;
+          message.textContent = "Đang đọc lại vùng biển…";
+          try {
+            await originalImage.decode();
+            const [left, top, right, bottom] = vehicle.plate_bbox;
+            const canvas = document.createElement("canvas");
+            const sx = originalImage.naturalWidth / result.width;
+            const sy = originalImage.naturalHeight / result.height;
+            canvas.width = Math.max(1, Math.round((right - left) * sx));
+            canvas.height = Math.max(1, Math.round((bottom - top) * sy));
+            canvas.getContext("2d").drawImage(originalImage, left * sx, top * sy,
+              (right - left) * sx, (bottom - top) * sy, 0, 0, canvas.width, canvas.height);
+            const file = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+            if (!file) throw new Error("Không tạo được ảnh vùng biển.");
+            const fields = new Map(item.fields);
+            fields.set("input_kind", "crop");
+            fields.set("ocr_effort", "full");
+            const retry = await requestRecognition({file, name: `${item.file.name}-bien-${vehicle.index}.png`}, [...fields]);
+            const read = retry.vehicles?.find((entry) => entry.accepted);
+            message.textContent = read
+              ? `OCR đọc lại: ${read.plate_text}. Hãy đối chiếu với ảnh gốc trước khi nhập biển chuẩn.`
+              : "Vẫn chưa đọc được. Hãy kiểm tra ảnh gốc; chỉ nhập biển chuẩn nếu nhìn rõ ký tự.";
+            (item.reviewNotes ||= new Map()).set(vehicle.index, message.textContent);
+          } catch (error) {
+            message.textContent = `Đọc lại không thành công: ${error.message}`;
+          } finally {
+            button.disabled = false;
+          }
+        };
+        message.textContent = item.reviewNotes?.get(vehicle.index) || message.textContent;
+        card.append(button, message);
+      }
+      grid.append(card);
+    });
     section.append(grid);
   }
   $("#results").replaceChildren(section);
@@ -646,7 +813,8 @@ $("#export-csv").onclick = () => {
     "Điểm detect biển (0–1)", "Điểm OCR (0–1)", "Biến thể OCR", "ms máy chủ", "Lỗi"]];
   for (const item of queue) {
     if (!["done", "error"].includes(item.status)) continue;
-    rows.push([item.name, expectedValue(item, "plate"), item.predicted?.plate,
+    rows.push([item.name, expectedValue(item, "plate"),
+      item.confirmedPlate || item.predicted?.plate || item.predicted?.candidate,
       labels[classify(item, "plate")],
       item.predicted?.detectionScore, item.predicted?.score, item.predicted?.variant,
       item.result?.elapsed_ms, item.error]);
@@ -700,6 +868,7 @@ $("#truth-file").addEventListener("change", async (event) => {
 $("#result-filter").onchange = () => { page = 0; renderQueue(); };
 $("#previous-page").onclick = () => { page -= 1; renderQueue(); };
 $("#next-page").onclick = () => { page += 1; renderQueue(); };
+$("#download-images").onclick = downloadImageSet;
 $("#result-dialog").addEventListener("close", () => {
   $("#results").replaceChildren();
   URL.revokeObjectURL(previewUrl);

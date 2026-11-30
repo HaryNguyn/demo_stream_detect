@@ -54,11 +54,36 @@ Lặp lại với hai file thô để đo ảnh hưởng của tracking; không 
 
 Khi điều tra xe bị sót, xem `rejection_reasons`/`rejection_detail` trong JSONL: kiểm tra ROI và kích thước xe trước, rồi detector biển, chất lượng ảnh, ngân sách OCR, cuối cùng là điều kiện xác nhận và bộ lọc hiển thị. Xe không thành track phải đối chiếu trực tiếp với video và nhãn chuẩn.
 
-## 3. Đo hiệu năng và kiểm thử
+## 3. Phân tích log để chọn ngưỡng
+
+`scripts/analyze_logs.py` đọc `events.jsonl`, `events.merged.jsonl` và `runtime/read_logs/video_scans.jsonl` mà không chạy lại model. Dùng trước khi đổi ngưỡng để biết vì sao xe không được chốt, thay vì đoán từ một vài ca.
+
+```powershell
+& $python scripts/analyze_logs.py `
+  --events runtime/runs/baseline/events.merged.jsonl `
+  --events runtime/runs/candidate/events.merged.jsonl `
+  --scans runtime/read_logs/video_scans.jsonl `
+  --output runtime/evaluation/log-analysis.json
+```
+
+Báo cáo gồm:
+
+- **Trạng thái và lý do chưa chốt.** Đếm `confirmed`/`low`/`unknown`, `finalization_reason`, và các `unmet` của biển (`score`, `reads`, `mean`, `margin`, `image_quality`) kèm tổ hợp và cặp xuất hiện cùng nhau. Đây là số quyết định nên hạ `plate_confirm_score` hay xử lý quality trước.
+- **Quality gate tách khỏi điểm tổng.** Với từng mẫu biển, tính lại các cổng rõ ràng (chiều rộng, detection, OCR, aspect) và so với `quality_score` nhân. `quality_blocked_despite_gates` là số mẫu đã qua các cổng thành phần nhưng vẫn trượt `min_image_quality` — dấu hiệu ngưỡng tích đang quá chặt. Phân vị `plate_width`, `sharpness`, `quality_score` được chia theo `confirmed:match`, `low:match`, `low:other` để chọn `quality_target_*` từ dữ liệu thật.
+- **Track và trùng lặp.** Số track nguồn mỗi sự kiện, `merged_duplicate`, và các nhóm biển trùng trong cùng nguồn/camera — dùng để đánh giá tách ID hoặc gộp sai.
+- **Hãng và loại xe.** Tỷ lệ chốt hãng, `unmet` của hãng và loại xe. Nếu hãng hiếm khi chốt, kiểm tra `share`/`reads` trước khi kết luận do 26 lớp.
+- **Tốc độ quét.** `effective_fps`, `ai_fps`, `unprocessed_ratio` theo `speed_preset`, `logo_enabled`, `detector_frame_stride`, `frame_size` để so baseline/candidate trên cùng clip.
+
+Khi truyền nhiều `--events`, công cụ in thêm bảng so sánh theo tên thư mục chạy (`baseline`, `candidate`, ...). Ngưỡng được đọc từ `run.json` cạnh mỗi file events; nếu không có mới dùng `--config`. Không sửa file log; mọi thay đổi ngưỡng vẫn phải chạy lại và đánh giá bằng `evaluate-events` trên cả `events.jsonl` và `events.merged.jsonl`.
+
+`run.json` cũng ghi `realtime`, nên báo cáo hiện dòng `run: mode=scan|realtime`. Giữ baseline ở chế độ quét (`mode=scan`, không `--realtime`) để việc bỏ frame không phụ thuộc tải máy và các lần chạy so sánh được với nhau. Khi cần kiểm tra hành vi giống web, chạy `--realtime` vào một thư mục riêng và đọc riêng: chế độ này có thể bỏ frame, nên đừng so trực tiếp recall/CER với baseline quét. Cột `Chế độ` trong bảng so sánh giúp tránh gộp nhầm hai loại.
+
+## 4. Đo hiệu năng và kiểm thử
 
 - `scripts/measure_images.py`: đo thông lượng, độ trễ trung vị/p95 và độ chính xác theo các mức `--counts 50 500 5000 10000`. Cần thư mục `--images`, file `--truth` JSONL có `filename` tương đối và nhãn, `--config` và `--output`.
 - `scripts/measure_video_matrix.py plan`: tạo manifest và lệnh chạy cho video đặt tên như `10min_144p.mp4`, kèm nhãn `10min_144p.truth.jsonl`. Chạy `commands.ps1` sinh ra, rồi dùng subcommand `report --manifest ... --output ...`. Kiểm tra độ phân giải thực tế và thử clip ngắn trước khi chạy cả ma trận.
 - `scripts/benchmark_speed.py`: đo tốc độ pipeline; ghi rõ phần cứng, cấu hình và nguồn khi so sánh.
+- Với ảnh tĩnh, quét tile full-resolution (`scene_tiles=true`) chỉ nên bật khi biết ảnh có biển rất nhỏ. Mặc định tắt: trên 500 ảnh thử nghiệm, bốn lượt gọi detector bổ sung mỗi ảnh không đọc thêm biển nào nhưng làm thông lượng giảm từ ~5.26 xuống ~4.33 ảnh/giây. So sánh baseline/candidate phải giữ cùng giá trị tùy chọn này.
 
 ```powershell
 & $python -m pip install -e ".[dev]"

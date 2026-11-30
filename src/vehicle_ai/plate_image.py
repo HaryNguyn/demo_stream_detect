@@ -38,6 +38,9 @@ DEFAULT_OPTIONS = {
     "min_plate_sharpness": "30.0",
     "min_vehicle_width": "40",
     "speed_preset": "custom",
+    # Full-resolution tile fallback costs four extra detector calls per missed
+    # scene. It is off by default; enable only for images with known small plates.
+    "scene_tiles": "false",
 }
 
 COLORS = [
@@ -204,6 +207,29 @@ def _standard_plate(text):
     return re.fullmatch(r"\d{2}[A-Z]{1,2}\d{4,6}", text) is not None
 
 
+def _read_scene_crop(recognizer, image, *, fast):
+    # On a tiny amber plate in headlight glare the red channel may retain
+    # character contrast that grayscale loses. Keep the original colour crop
+    # as an independent check rather than replacing a conflicting digit.
+    read = _ocr_plate(recognizer, image, fast=fast)
+    if (recognizer is None or image.shape[1] > 80 or read["score"] >= .97
+            or not read["accepted"] or not _standard_plate(read["text"])):
+        return read
+    blue, _, red, _ = cv2.mean(image)
+    if red < blue + 12:
+        return read
+    channel = image[:, :, 2]
+    low, high = np.percentile(channel, (2, 98))
+    if not 12 <= high - low <= 90:
+        return read
+    lut = np.clip((np.arange(256) - low) * 255 / (high - low), 0, 255).astype(np.uint8)
+    contrast = cv2.cvtColor(cv2.LUT(channel, lut), cv2.COLOR_GRAY2BGR)
+    retry = timed_stage("ocr_retry", inspect_plates, recognizer, [contrast])[0]
+    if retry["accepted"] and retry["text"] == read["text"] and retry["score"] > read["score"]:
+        return {**retry, "variant": "red_contrast"}
+    return read
+
+
 def _read_crop_input(recognizer, image, *, fast=False):
     read = _ocr_plate(recognizer, image, fast=fast)
     if (not read["accepted"] or read["score"] >= .92 or not _standard_plate(read["text"])
@@ -220,6 +246,25 @@ def _read_crop_input(recognizer, image, *, fast=False):
     if retry["accepted"] and retry["text"] == read["text"] and retry["score"] > read["score"]:
         return {**retry, "variant": "green_contrast_" + retry["variant"]}
     return read
+
+
+def _recover_low_contrast(recognizer, image):
+    """Recover a low-contrast scene crop only with two agreeing OCR reads."""
+    if recognizer is None:
+        return None
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    variants = []
+    for channel in (gray, image[:, :, 2]):
+        low, high = np.percentile(channel, (2, 98))
+        if not 12 <= high - low <= 64:
+            return None
+        lut = np.clip((np.arange(256) - low) * 255 / (high - low), 0, 255).astype(np.uint8)
+        variants.append(cv2.cvtColor(cv2.LUT(channel, lut), cv2.COLOR_GRAY2BGR))
+    reads = timed_stage("ocr_retry", inspect_plates, recognizer, variants)
+    if (len(reads) == 2 and all(r["accepted"] and r["score"] >= .92 for r in reads)
+            and reads[0]["text"] == reads[1]["text"] and _standard_plate(reads[0]["text"])):
+        return {**min(reads, key=lambda r: r["score"]), "variant": "contrast_gray_red"}
+    return None
 
 
 def _exposure_corrected_sharpness(image):
@@ -268,7 +313,7 @@ def _has_lane_inset(image):
             and gray[70:98, 68:73].mean() > 35 and gray[60:67, 76:98].mean() > 35)
 
 
-def _full_image_plates(plate_model, image, options):
+def _full_image_plates(plate_model, image, options, *, single_pass=False):
     """Multi-scale whole-image plate scan; the video pipeline keeps its own logic."""
     found = []
     minimum_confidence = float(options["plate_conf"])
@@ -284,7 +329,7 @@ def _full_image_plates(plate_model, image, options):
 
     # In throughput mode the caller already retries at a second detector size.
     # Avoid resizing the same scene three times at each size.
-    scales = (1.0,) if options.get("ocr_effort") == "fast" else (1.0, 0.75, 0.55)
+    scales = (1.0,) if single_pass or options.get("ocr_effort") == "fast" else (1.0, 0.75, 0.55)
     for scale in scales:
         resized = (cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
                    if scale != 1.0 else image)
@@ -292,13 +337,13 @@ def _full_image_plates(plate_model, image, options):
         if found:
             break
     height, width = image.shape[:2]
-    if not found:
+    if not found and not single_pass:
         gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
         if cv2.mean(gray)[0] < 45:
             lut = ((np.arange(256) / 255.0) ** .4 * 255).astype(np.uint8)
             brightened = cv2.cvtColor(cv2.LUT(gray, lut), cv2.COLOR_GRAY2BGR)
             scan(brightened, lambda box: box)
-    if not found and height > width:
+    if not found and not single_pass and height > width:
         scan(cv2.rotate(image, cv2.ROTATE_90_CLOCKWISE),
              lambda box: (box[1], height - box[2], box[3], height - box[0]), cv2.ROTATE_90_CLOCKWISE)
         if not found:
@@ -310,6 +355,49 @@ def _full_image_plates(plate_model, image, options):
         if any(_iou(box, kept[0]) > 0.6 for kept in unique):
             continue
         unique.append((box, confidence, rotation))
+    return unique
+
+
+def _tiled_image_plates(plate_model, image, options):
+    """Scan overlapping full-resolution tiles when whole-scene scans miss small plates."""
+    height, width = image.shape[:2]
+    tile_width = max(1, round(width * 0.58))
+    tile_height = max(1, round(height * 0.58))
+    x_origins = sorted({0, max(0, width - tile_width)})
+    y_origins = sorted({0, max(0, height - tile_height)})
+    imgsz = max(_detector_size(image, options), 960)
+    confidence = min(float(options["plate_conf"]), 0.01)
+    found = []
+    for top in y_origins:
+        for left in x_origins:
+            tile = image[top:min(height, top + tile_height), left:min(width, left + tile_width)]
+            for box, score in find_plate_boxes(plate_model, tile, imgsz, confidence):
+                edge_margin = 2
+                if ((left and box[0] <= edge_margin)
+                        or (top and box[1] <= edge_margin)
+                        or (left + tile.shape[1] < width and box[2] >= tile.shape[1] - edge_margin)
+                        or (top + tile.shape[0] < height and box[3] >= tile.shape[0] - edge_margin)):
+                    continue
+                center_x = (box[0] + box[2]) / 2
+                center_y = (box[1] + box[3]) / 2
+                box_width = (box[2] - box[0]) * 1.5
+                box_height = (box[3] - box[1]) * 1.5
+                mapped = _clamp_bbox(
+                    [center_x - box_width / 2 + left, center_y - box_height / 2 + top,
+                     center_x + box_width / 2 + left, center_y + box_height / 2 + top],
+                    image.shape,
+                )
+                long_side, short_side = sorted(
+                    (mapped[2] - mapped[0], mapped[3] - mapped[1]), reverse=True,
+                )
+                if long_side >= 16 and short_side >= 8:
+                    found.append((mapped, score, None))
+    found.sort(key=lambda item: item[1], reverse=True)
+    unique = []
+    for box, score, rotation in found:
+        if any(_iou(box, kept[0]) > 0.6 for kept in unique):
+            continue
+        unique.append((box, score, rotation))
     return unique
 
 
@@ -348,6 +436,7 @@ def analyze_image(image, models, options, *, preview="full"):
     height, width = image.shape[:2]
     overlay = image.copy() if preview == "full" else None
     vehicles = []
+    tiled_scan = False
     lane = options.get("input_kind") == "lane" or (
         automatic and options.get("input_kind") == "auto" and _has_lane_inset(image))
     secondary = []
@@ -371,15 +460,39 @@ def analyze_image(image, models, options, *, preview="full"):
                           in _full_image_plates(models["plate"], image, options)
                           if left <= box[0] and top <= box[1] and box[2] <= right and box[3] <= bottom]
     else:
-        detections = _full_image_plates(models["plate"], image, options)
+        if automatic:
+            # Try a cheaper native-orientation pass before the recovery scans.
+            first_size = 640 if size == 960 else 480
+            sizes = [first_size]
+            detections = _full_image_plates(models["plate"], image, {**options, "plate_imgsz": first_size},
+                                           single_pass=True)
+            if not detections:
+                sizes.append(size)
+                detections = _full_image_plates(models["plate"], image, options)
+        else:
+            detections = _full_image_plates(models["plate"], image, options)
         if automatic and not detections:
             sizes.append(640 if size == 960 else 960)
             detections = _full_image_plates(models["plate"], image, {**options, "plate_imgsz": sizes[-1]})
+    if (not detections and min(height, width) >= 480
+            and options.get("scene_tiles") == "true"):
+        tile_size = max(size, 960)
+        sizes.append(tile_size)
+        detections = _tiled_image_plates(
+            models["plate"], image, {**options, "plate_imgsz": tile_size},
+        )
+        tiled_scan = bool(detections)
     for box, confidence, rotation in detections:
         plate_image = crop(image, box)
         if not plate_image.size:
             continue
-        if rotation is not None:
+        sideways = (not lane and height > width and rotation is None
+                    and plate_image.shape[0] > 1.4 * plate_image.shape[1])
+        if sideways:
+            # The detector can find a sideways box before the rotated-scene
+            # fallback. Assess plate geometry upright; keep box in source pixels.
+            plate_image = cv2.rotate(plate_image, cv2.ROTATE_90_CLOCKWISE)
+        elif rotation is not None:
             plate_image = cv2.rotate(plate_image, rotation)
         assessment = plate_quality(
             plate_image, confidence, box, image.shape, target_width=config.quality_target_width,
@@ -396,8 +509,15 @@ def analyze_image(image, models, options, *, preview="full"):
                 factors["exposure_corrected_sharpness"] = corrected
                 sharpness = corrected
         if sharpness < config.min_plate_sharpness:
-            read = {"text": "", "score": 0.0, "accepted": False}
-            status = "Biển quá mờ để OCR"
+            read = (_read_scene_crop(models["recognizer"], plate_image, fast=fast)
+                    if tiled_scan and not lane else None)
+            if not read or not read["accepted"]:
+                read = None if lane else _recover_low_contrast(models["recognizer"], plate_image)
+            if read:
+                status = "Đọc được biển"
+            else:
+                read = {"text": "", "score": 0.0, "accepted": False}
+                status = "Biển quá mờ để OCR"
         else:
             if lane:
                 match = next((b for b, _, rot in secondary if b != box and rot == rotation
@@ -407,8 +527,18 @@ def analyze_image(image, models, options, *, preview="full"):
                     corroborating_crop = cv2.rotate(corroborating_crop, rotation)
                 read = _lane_read(models["recognizer"], plate_image, corroborating_crop, fast=fast)
             else:
-                read = _ocr_plate(models["recognizer"], plate_image, fast=fast)
+                read = _read_scene_crop(models["recognizer"], plate_image, fast=fast)
+                if sideways and fast and not (read["accepted"] and _standard_plate(read["text"])
+                                              and read["score"] >= .92):
+                    opposite = cv2.rotate(plate_image, cv2.ROTATE_180)
+                    retry = _read_scene_crop(models["recognizer"], opposite, fast=True)
+                    if (retry["accepted"], retry["score"]) > (read["accepted"], read["score"]):
+                        plate_image, read = opposite, retry
             status = "Đọc được biển" if read["accepted"] else "Đã phát hiện biển, OCR chưa đọc được"
+        if (tiled_scan and read["accepted"]
+                and (confidence < 0.25 or factors["sharpness"] < config.min_plate_sharpness)):
+            read = {**read, "accepted": False}
+            status = "OCR cần xác nhận"
         item = _crop_result(plate_image, read, preview)["vehicles"][0]
         item.update(
             index=len(vehicles) + 1, plate_bbox=list(box), plate_detected=True,
@@ -421,6 +551,16 @@ def analyze_image(image, models, options, *, preview="full"):
             _crisp_box(overlay, box, color, 2)
             _label(overlay, _ascii(read["text"] or "OCR --"), box[0], box[1] - 8, color)
 
+    if (automatic and not lane and len(sizes) == 1 and detections
+            and models["recognizer"] is not None and not any(item["accepted"] for item in vehicles)):
+        # A small detector input can give a box too imprecise for OCR.
+        # Recover at the original size; OCR still reads original image pixels.
+        retry = analyze_image(image, models, options, preview=preview)
+        sizes.extend(retry["detector_sizes"])
+        if retry["summary"]["plates_accepted"] or retry["summary"]["plates_detected"] > len(vehicles):
+            retry["detector_sizes"] = sizes
+            retry["elapsed_ms"] = round((perf_counter() - started) * 1000, 1)
+            return retry
     annotated = ""
     if overlay is not None:
         ok, encoded = cv2.imencode(".jpg", overlay, [cv2.IMWRITE_JPEG_QUALITY, 88])
