@@ -30,6 +30,7 @@ def create_app(store=None):
     frame_changed = Condition(lock)
     stop_requested = Event()
     frame_lock = Lock()          # serialises /api/analyze-frame inference
+    frame_detector = {}          # one stateless detector, reused under frame_lock
     loaded_models = {}           # keys: config, logo, plate, recognizer — set by run()
     state = {"status": "idle", "frame": 0, "total": 0, "error": "", "camera": "", "revision": 0,
              "diagnostic": {}, "filter_stats": {}, "plates_only": True,
@@ -60,7 +61,8 @@ def create_app(store=None):
                 apply_speed_preset(file_config, "fast")
             file_config.detector_frame_stride = {"auto": 3, "fast": 4}.get(preset, 1)
             file_config.preview_fps = min(config.preview_fps, 4)
-            playback_config = file_config if any(not is_url for _, _, is_url in sources) else config
+            scan_files = options.get("file_mode", "scan") == "scan"
+            playback_config = file_config if scan_files and any(not is_url for _, _, is_url in sources) else config
             # Reuse the playback detector settings for interactive frame analysis.
             loaded_models.update(config=playback_config, logo=logo, plate=plate, recognizer=recognizer)
             update(brand_classes=list(logo.names.values()) if logo is not None else [],
@@ -105,9 +107,11 @@ def create_app(store=None):
                 if stop_requested.is_set():
                     break
                 source_started = perf_counter()
+                scan = not is_url and scan_files
                 update(camera=camera, source_index=index, source_count=len(sources), frame=0, total=0,
-                       diagnostic={}, is_file_source=not is_url,
-                       _scan_started=None if is_url else source_started, _scan_finished=None)
+                       **({"video_path": str(source)} if not is_url and not scan else {}),
+                       diagnostic={}, is_file_source=not is_url, live_preview=not scan,
+                       _scan_started=source_started if scan else None, _scan_finished=None)
                 if is_url:
                     _, source = stream_source(source, webpage=options.get("source_mode") == "webpage")
                 is_file = not is_url
@@ -116,12 +120,12 @@ def create_app(store=None):
                 try:
                     analyze_video(
                         source, camera, config.vehicle_weights, logo, plate, recognizer,
-                        config=file_config if is_file else config, max_seconds=0 if is_file else max_seconds,
-                        on_frame=None if is_file else frame_ready, on_event=event_ready, collect_results=False,
-                        on_progress=(lambda frame, total: update(frame=frame, total=total)) if is_file else None,
+                        config=file_config if scan else config, max_seconds=0 if is_file else max_seconds,
+                        on_frame=None if scan else frame_ready, on_event=event_ready, collect_results=False,
+                        on_progress=(lambda frame, total: update(frame=frame, total=total)) if scan else None,
                         should_stop=stop_requested.is_set, on_diagnostic=diagnostic_ready,
                         on_stats=stats.update if is_file else None,
-                        realtime=not is_file, scan=is_file,
+                        realtime=not scan, scan=scan,
                         recognized_only=not config.keep_low_confidence,
                         overlay_style=options.get("overlay_style", "anpr"),
                     )
@@ -149,7 +153,8 @@ def create_app(store=None):
                             "effective_fps": round(frames / elapsed, 2) if elapsed > 0 else None,
                             "logo_enabled": logo is not None,
                             "speed_preset": preset or "custom",
-                            "detector_frame_stride": file_config.detector_frame_stride,
+                             "file_mode": "scan" if scan else "realtime",
+                             "detector_frame_stride": (file_config if scan else config).detector_frame_stride,
                         })
             outcome = "done"
         except Exception as error:
@@ -267,6 +272,7 @@ def create_app(store=None):
         import cv2 as _cv2
         from ultralytics import YOLO as _YOLO
         from .inference import crop, locate_plate
+        from .ocr import read_plate
         from .roi import draw_roi
 
         if not loaded_models:
@@ -281,20 +287,19 @@ def create_app(store=None):
         if frame is None:
             abort(400)
 
-        # Downscale for speed (inference is the bottleneck, not network)
-        h, w = frame.shape[:2]
-        if w > 960:
-            scale = 960 / w
-            frame = _cv2.resize(frame, (960, int(h * scale)))
-
         if not frame_lock.acquire(blocking=False):
             abort(429)   # another frame is being analysed right now
         try:
             cfg = loaded_models["config"]
             plate_model = loaded_models.get("plate")
+            recognizer = loaded_models.get("recognizer")
+            plate_count = 0
+            reads = []
 
-            # Load (or reuse cached) YOLO detector — ultralytics caches by path
-            detector = _YOLO(cfg.vehicle_weights)
+            if cfg.vehicle_weights not in frame_detector:
+                frame_detector.clear()
+                frame_detector[cfg.vehicle_weights] = _YOLO(cfg.vehicle_weights)
+            detector = frame_detector[cfg.vehicle_weights]
             result = detector.predict(
                 frame,
                 conf=cfg.detector_confidence,
@@ -327,6 +332,14 @@ def create_app(store=None):
                             )
                             if plate_result:
                                 (px1, py1, px2, py2), _ = plate_result
+                                plate_count += 1
+                                plate_crop = crop(vimg, plate_result[0])
+                                if recognizer is not None and plate_crop.size:
+                                    text, score = read_plate(recognizer, plate_crop)
+                                    if text:
+                                        reads.append(f"{text} ({score:.0%})")
+                                        _cv2.putText(image, text, (max(x1, 0) + int(px1), max(15, max(y1, 0) + int(py1) - 4)),
+                                                     _cv2.FONT_HERSHEY_DUPLEX, .7, (0, 220, 255), 2)
                                 _cv2.rectangle(
                                     image,
                                     (x1 + int(px1), y1 + int(py1)),
@@ -346,6 +359,10 @@ def create_app(store=None):
             abort(500)
         resp = Response(encoded.tobytes(), mimetype="image/jpeg")
         resp.headers["Cache-Control"] = "no-store"
+        resp.headers["X-Plate-Reads"] = ", ".join(reads)
+        resp.headers["X-Plate-Status"] = ("read" if reads else "detector-off" if plate_model is None
+                                          else "no-plate" if not plate_count else "ocr-off"
+                                          if recognizer is None else "unread")
         return resp
 
     @app.get("/api/events")
@@ -467,6 +484,8 @@ def create_app(store=None):
         uploads = [item for item in request.files.getlist("video") if item.filename]
         url = request.form.get("url", "").strip()
         options = {key: value.strip() for key, value in request.form.items()}
+        if options.get("file_mode", "scan") not in {"scan", "realtime"}:
+            return jsonify(error="Chế độ chạy video không hợp lệ."), 400
         if options.get("ip_cam_host"):
             try:
                 url = build_rtsp_url(
@@ -506,6 +525,7 @@ def create_app(store=None):
             state["filter_stats"] = {}
             state["video_path"] = None
             state["is_file_source"] = bool(uploads)
+            state["live_preview"] = not uploads or options.get("file_mode") == "realtime"
             state["_temporary"] = None
             preview["data"] = None
         if old_temporary is not None:

@@ -11,7 +11,8 @@
 <header><span class="logo">VA</span><div><h1>Vehicle AI</h1><p>Nhận diện phương tiện & biển số · Local workspace</p></div><nav class="nav"><a class="action" href="/plate">Nhận diện từ ảnh</a><span class="badge">LOCAL</span></nav></header>
 <main>
   <form id="source" class="panel controls">
-    <label>Nhập video · Tự quét toàn bộ sau khi tải lên (có thể chọn nhiều)<input name="video" type="file" accept=".mp4,.avi,.mov,.mkv" multiple></label>
+    <label>Chế độ cho video nhập<select name="file_mode"><option value="scan">Quét toàn bộ video</option><option value="realtime">Phát và nhận diện theo thời gian thực</option></select></label>
+    <label>Nhập video · Chọn tệp để bắt đầu (có thể chọn nhiều)<input name="video" type="file" accept=".mp4,.avi,.mov,.mkv" multiple></label>
     <label>Hoặc URL stream<input name="url" placeholder="rtsp://user:pass@192.168.1.64:554/Streaming/Channels/101"></label>
     <label>Loại URL<select name="source_mode"><option value="auto">Tự động / luồng trực tiếp</option><option value="webpage">Trang web (yt-dlp)</option></select></label>
     <details class="model-settings">
@@ -33,7 +34,7 @@
     <label>Hiển thị nhận diện<select name="overlay_style"><option value="anpr">ANPR · Khung biển số (như demo)</option><option value="vehicle">Khung toàn xe + thông tin</option></select></label>
     <label>Tốc độ xử lý<select name="speed_preset"><option value="auto" selected>Tự động · ưu tiên tốc độ cho video</option><option value="custom">Tùy chỉnh · theo cấu hình</option><option value="fast">Nhanh · ưu tiên FPS</option><option value="balanced">Cân bằng</option><option value="accurate">Chính xác · chậm hơn</option></select></label>
     <button id="start" type="submit">▶ Phân tích video</button>
-    <button id="stop" type="button" disabled>■ Stop</button>
+    <button id="stop" type="button" disabled>■ Dừng phiên phân tích</button>
     <details class="model-settings">
       <summary>Cấu hình model nhận diện / OCR / ROI</summary>
       <div class="settings-grid">
@@ -76,10 +77,11 @@
       <p id="camera">Chọn nguồn video để bắt đầu</p>
       <progress id="progress" max="100" value="0"></progress>
       <button type="button" id="open-playback" hidden>Xem lại video đã quét</button>
+      <button type="button" id="return-live" hidden>Trở về luồng trực tiếp</button>
       <div class="screen" id="screen-wrap">
         <img id="frame" alt="Khung hình nhận diện AI" hidden>
         <video id="playback" controls preload="metadata" hidden crossorigin="anonymous">
-          <source id="playback-src" type="video/mp4">
+          <source id="playback-src">
           Trình duyệt không hỗ trợ phát video.
         </video>
         <img id="detect-overlay" class="detect-overlay" alt="Kết quả detect" hidden>

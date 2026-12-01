@@ -12,6 +12,14 @@ $("#ip-cam-host").addEventListener("input", syncStreamDuration);
 let eventsSignature = "", revision = -1;
 let submitting = false;
 let playbackRequested = false;
+let playbackSource = "";
+let livePosition = null;
+$("#return-live").onclick = () => {
+  playbackRequested = false;
+  switchToVideoPlayer(false);
+  revision = -1;
+  $("#return-live").hidden = true;
+};
 $("#open-playback").onclick = () => {
   playbackRequested = true;
   $("#screen-wrap").hidden = false;
@@ -69,7 +77,7 @@ function formatElapsed(seconds) {
 
 // ── Video player + Interactive detection ────────────────────────────────────
 let _detectTimer  = null;
-let _detectAbort  = null;    // AbortController for the in-flight fetch
+let detectBusy = false, detectPending = false, detectVersion = 0;
 let _videoDetach  = [];      // teardown fns for current video listeners
 
 /**
@@ -92,14 +100,13 @@ async function captureAndAnalyze() {
   const video   = $('#playback');
   const overlay = $('#detect-overlay');
   const badge   = $('#detect-status');
-  if (!video || video.hidden || video.readyState < 2) return;
+  if (!video || video.hidden || !video.paused || video.seeking || video.readyState < 2) return;
+  if (detectBusy) { detectPending = true; return; }
+  detectBusy = true;
+  const version = detectVersion;
 
   badge.hidden = false;
   badge.textContent = '\uD83D\uDD0D Đang detect\u2026';
-
-  // Cancel any in-flight request
-  if (_detectAbort) _detectAbort.abort();
-  _detectAbort = new AbortController();
 
   try {
     const canvas = $('#capture-canvas');
@@ -108,27 +115,30 @@ async function captureAndAnalyze() {
     canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
 
     const blob = await new Promise(res => canvas.toBlob(res, 'image/jpeg', 0.9));
+    if (version !== detectVersion) return;
     if (!blob) { badge.hidden = true; return; }
 
     const resp = await fetch('/api/analyze-frame', {
       method: 'POST',
       headers: {'Content-Type': 'image/jpeg'},
       body: blob,
-      signal: _detectAbort.signal,
     });
 
+    if (version !== detectVersion) return;
     if (resp.status === 429) {
-      badge.textContent = '\u23F3 Server bận, thử lại sau';
-      setTimeout(() => { badge.hidden = true; }, 2500);
+      badge.textContent = 'Đang chờ lượt nhận diện…';
+      scheduleDetect(700);
       return;
     }
     if (resp.status === 503) {
-      badge.textContent = '\u26A0 Chưa có model — hãy chạy phân tích trước';
+      badge.textContent = 'Đang chờ model nhận diện…';
+      scheduleDetect(1000);
       return;
     }
-    if (!resp.ok) { badge.hidden = true; return; }
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
 
     const imgBlob = await resp.blob();
+    if (version !== detectVersion || !video.paused || video.seeking) return;
     const url = URL.createObjectURL(imgBlob);
     const oldSrc = overlay.src;
     overlay.src = url;
@@ -138,10 +148,18 @@ async function captureAndAnalyze() {
     void overlay.offsetWidth;
     overlay.classList.add('detect-overlay');
     if (oldSrc && oldSrc.startsWith('blob:')) URL.revokeObjectURL(oldSrc);
-    badge.textContent = '\u2705 Đã detect';
-    setTimeout(() => { badge.hidden = true; }, 2200);
+    const reads = resp.headers.get('X-Plate-Reads');
+    badge.textContent = reads ? `Biển số: ${reads}` : ({
+      'no-plate': 'Không thấy biển số trong khung hình',
+      'detector-off': 'Chưa bật model phát hiện biển số',
+      'ocr-off': 'Đã thấy biển số nhưng chưa bật OCR',
+      unread: 'Đã thấy biển số nhưng chưa đọc đủ rõ',
+    }[resp.headers.get('X-Plate-Status')] || 'Đã phân tích khung hình');
   } catch (err) {
-    if (err.name !== 'AbortError') badge.hidden = true;
+    if (version === detectVersion) badge.textContent = `Không phân tích được khung hình: ${err.message}`;
+  } finally {
+    detectBusy = false;
+    if (detectPending) { detectPending = false; scheduleDetect(0); }
   }
 }
 
@@ -156,11 +174,15 @@ function attachVideoDetection(video) {
   _videoDetach.forEach(fn => fn());
   _videoDetach = [];
 
-  const onSeeked = () => scheduleDetect(350);
+  const onSeeked = () => {
+    video.pause();
+    scheduleDetect(200);
+  };
   const onPause  = () => scheduleDetect(200);
   const onPlay   = () => {
     clearTimeout(_detectTimer);
-    if (_detectAbort) _detectAbort.abort();
+    detectVersion++;
+    detectPending = false;
     // Hide overlay while user is watching the video
     if ($('#detect-overlay')) $('#detect-overlay').hidden = true;
     if ($('#detect-status'))  $('#detect-status').hidden  = true;
@@ -168,12 +190,16 @@ function attachVideoDetection(video) {
 
   video.addEventListener('seeked', onSeeked);
   video.addEventListener('pause',  onPause);
+  video.addEventListener('loadeddata', onPause);
   video.addEventListener('play',   onPlay);
+  video.addEventListener('seeking', onPlay);
 
   _videoDetach = [
     () => video.removeEventListener('seeked', onSeeked),
     () => video.removeEventListener('pause',  onPause),
+    () => video.removeEventListener('loadeddata', onPause),
     () => video.removeEventListener('play',   onPlay),
+    () => video.removeEventListener('seeking', onPlay),
   ];
 }
 
@@ -214,6 +240,9 @@ function switchToVideoPlayer(hasVideo) {
       video.onloadedmetadata = () => {
         videoDuration = video.duration;
         renderSeekbar(seekbarEvents, videoDuration);
+        if (livePosition !== null && Number.isFinite(videoDuration)) {
+          video.currentTime = Math.min(videoDuration, Math.max(0, livePosition * videoDuration));
+        }
       };
       $('#playback-src').src = '/api/video?t=' + Date.now();
       video.load();
@@ -224,6 +253,9 @@ function switchToVideoPlayer(hasVideo) {
     $('#empty').hidden = true;
   } else {
     if (video.hasAttribute('data-loaded')) {
+      clearTimeout(_detectTimer);
+      detectVersion++;
+      detectPending = false;
       _videoDetach.forEach(fn => fn());  _videoDetach = [];
       video.onloadedmetadata = null;
       const src = $('#playback-src');
@@ -407,11 +439,11 @@ async function refresh() {
     const busy = submitting || ["running", "stopping"].includes(status.status);
     if (!submitting) {
       $("#status").textContent = status.status === "running" && status.is_file_source
-        ? "Đang quét toàn bộ video" : labels[status.status];
+        ? (status.live_preview ? "Đang phát và nhận diện theo thời gian thực" : "Đang quét toàn bộ video") : labels[status.status];
     }
     $("#start").disabled = videoInput.disabled = busy;
     $("#stop").disabled = status.status !== "running";
-    $("#stop").textContent = status.status === "stopping" ? "Đang dừng…" : "■ Stop";
+    $("#stop").textContent = status.status === "stopping" ? "Đang dừng…" : "■ Dừng phiên phân tích";
     $("#camera").textContent = status.camera || "Chọn nguồn video để bắt đầu";
     $("#frames").textContent = `Nguồn ${status.source_index || 0}/${status.source_count || 0} · Khung hình ${status.frame} / ${status.total || "—"}`;
     const timingLine = $("#scan-timing");
@@ -432,11 +464,20 @@ async function refresh() {
         : "");
     // ── Video player switch ────────────────────────────────────────────────
     const isDone   = ['done', 'stopped'].includes(status.status);
-    const canReplay = !submitting && isDone && status.has_video && status.is_file_source;
+    const liveFile = status.live_preview && status.is_file_source && status.status === "running";
+    livePosition = liveFile && status.total > 0 ? status.frame / status.total : null;
+    if (playbackSource !== status.camera) {
+      switchToVideoPlayer(false);
+      playbackRequested = false;
+      playbackSource = status.camera;
+    }
+    const canReplay = !submitting && (isDone || liveFile) && status.has_video && status.is_file_source;
     if (!canReplay) playbackRequested = false;
     const hasVideo = canReplay && playbackRequested;
     $("#open-playback").hidden = !canReplay || hasVideo;
-    $("#screen-wrap").hidden = status.is_file_source && !hasVideo;
+    $("#open-playback").textContent = liveFile ? "Tạm dừng / tua để đọc biển số" : "Xem lại video đã quét";
+    $("#return-live").hidden = !(hasVideo && liveFile);
+    $("#screen-wrap").hidden = status.is_file_source && !status.live_preview && !hasVideo;
     switchToVideoPlayer(hasVideo);
     if (hasVideo) {
       fetchAndRenderSeekbar();
@@ -474,7 +515,7 @@ async function refresh() {
     $("#progress").value = status.status === "done" ? 100 : status.total ? status.frame / status.total * 100 : 0;
     if (status.error) $("#error").textContent = status.error;
     // Show live AI stream only while running (not when video player is active)
-    if (!status.is_file_source && !hasVideo && !submitting && status.revision && status.revision !== revision) {
+    if (status.live_preview && !hasVideo && !submitting && status.revision && status.revision !== revision) {
       revision = status.revision;
       if ($("#frame").hidden) $("#frame").src = `/api/stream?t=${Date.now()}`;
       $("#frame").hidden = false; $("#empty").hidden = true;
@@ -508,6 +549,7 @@ async function startAnalysis() {
   $("#error").textContent = "";
   $("#scan-timing").hidden = true;
   // Reset all player state
+  playbackRequested = false;
   switchToVideoPlayer(false);
   $('#frame').hidden = true; $('#empty').hidden = false;
   if ($('#seekbar-wrap')) $('#seekbar-wrap').hidden = true;

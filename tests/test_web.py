@@ -49,10 +49,12 @@ class LocalWebTests(unittest.TestCase):
         self.addCleanup(worker["args"][-1].cleanup)
         config = PipelineConfig(vehicle_weights="v", plate_confidence=.1)
         plate_detector = Mock()
+        recognizer = Mock()
+        recognizer.predict.return_value = [{"rec_text": "30A12345", "rec_score": .92}]
 
         with (
             patch("vehicle_ai.web_models.prepare_models",
-                  return_value=(config, None, plate_detector, None)),
+                  return_value=(config, None, plate_detector, recognizer)),
             patch("vehicle_ai.pipeline.analyze_video"),
             patch("vehicle_ai.web.log_video_scan"),
         ):
@@ -72,10 +74,16 @@ class LocalWebTests(unittest.TestCase):
         ok, encoded = cv2.imencode(".jpg", np.zeros((80, 100, 3), np.uint8))
         self.assertTrue(ok)
 
-        with patch("ultralytics.YOLO", return_value=vehicle_detector):
+        with patch("ultralytics.YOLO", return_value=vehicle_detector) as load:
             analyzed = self.client.post(
                 "/api/analyze-frame", data=encoded.tobytes(), content_type="image/jpeg",
             )
+            self.assertEqual(analyzed.headers["X-Plate-Status"], "no-plate")
+            with patch("vehicle_ai.inference.locate_plate", return_value=((5, 7, 55, 27), .95)):
+                found = self.client.post("/api/analyze-frame", data=encoded.tobytes())
+            self.assertEqual(found.headers["X-Plate-Reads"], "30A12345 (92%)")
+            self.assertEqual(recognizer.predict.call_args.kwargs["input"].shape[:2], (20, 50))
+            load.assert_called_once()
 
         self.assertEqual(analyzed.status_code, 200)
         self.assertEqual(plate_detector.predict.call_args.kwargs["conf"], .1)
@@ -181,6 +189,32 @@ class LocalWebTests(unittest.TestCase):
                     [(0, True, stride, size), (0, True, stride, size), (5, False, 2, 640)],
                 )
                 self.assertEqual(self.client.get("/api/status").json["status"], "done")
+
+    def test_realtime_upload_publishes_preview_without_url(self):
+        with patch("vehicle_ai.web.Thread") as thread:
+            response = self.client.post("/api/analyze", data={
+                "video": (BytesIO(b"video"), "sample.mp4"), "file_mode": "realtime",
+            })
+        self.assertEqual(response.status_code, 202)
+        worker = thread.call_args.kwargs
+        self.addCleanup(worker["args"][-1].cleanup)
+
+        def play(*args, **kwargs):
+            self.assertTrue(kwargs["realtime"])
+            self.assertFalse(kwargs["scan"])
+            kwargs["on_frame"](1, 10, np.zeros((10, 10, 3), dtype=np.uint8))
+
+        with (
+            patch("vehicle_ai.web_models.prepare_models",
+                  return_value=(PipelineConfig(vehicle_weights="v"), None, None, None)),
+            patch("vehicle_ai.pipeline.analyze_video", side_effect=play),
+            patch("vehicle_ai.web.log_video_scan"),
+        ):
+            worker["target"](*worker["args"])
+        status = self.client.get("/api/status").json
+        self.assertEqual(status["status"], "done", status["error"])
+        self.assertTrue(status["live_preview"])
+        self.assertEqual(self.client.get("/api/frame").mimetype, "image/jpeg")
 
     def test_video_timing_reports_progress_and_persists_final_stats(self):
         with patch("vehicle_ai.web.Thread") as thread:
