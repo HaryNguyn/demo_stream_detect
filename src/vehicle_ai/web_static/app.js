@@ -539,6 +539,13 @@ async function startAnalysis() {
   const importing = videoInput.files.length > 0;
   const body = new FormData(sourceForm);
   if (importing) {
+    if ($("#draw-roi").checked) {
+      if (roiPoints.length < 3) {
+        $("#error").textContent = "Hãy chọn ít nhất 3 điểm ROI hoặc bỏ chọn Vẽ ROI.";
+        return;
+      }
+      body.set("roi_points", JSON.stringify(roiPoints));
+    }
     for (const name of ["url", "ip_cam_host", "ip_cam_password", "max_seconds"]) {
       body.delete(name);
     }
@@ -556,7 +563,7 @@ async function startAnalysis() {
   videoDuration = 0; seekbarEvents = [];
   try {
     await json("/api/analyze", {method: "POST", body});
-    if (importing) videoInput.value = "";
+    if (importing) { videoInput.value = ""; resetRoi(); }
     revision = -1; $("#frame").removeAttribute("src"); $("#frame").hidden = true; $("#empty").hidden = false;
   } catch (error) {
     $("#error").textContent = error.message;
@@ -564,8 +571,58 @@ async function startAnalysis() {
   }
   finally { submitting = false; }
 }
+let roiPoints = [], roiPreview = null;
+const roiCanvas = $("#roi-frame");
+function resetRoi() {
+  if (roiPreview) {
+    roiPreview.onloadeddata = roiPreview.onerror = null;
+    URL.revokeObjectURL(roiPreview.src);
+    roiPreview.removeAttribute("src");
+    roiPreview.load();
+  }
+  roiPreview = null;
+  roiPoints = [];
+  $("#roi-editor").hidden = true;
+}
+function paintRoi() {
+  if (!roiPreview || roiPreview.readyState < 2) return;
+  const ctx = roiCanvas.getContext("2d"), w = roiCanvas.width, h = roiCanvas.height;
+  ctx.drawImage(roiPreview, 0, 0, w, h);
+  ctx.beginPath();
+  roiPoints.forEach(([x,y], i) => i ? ctx.lineTo(x*w,y*h) : ctx.moveTo(x*w,y*h));
+  ctx.closePath();
+  ctx.strokeStyle = "#ffd744"; ctx.lineWidth = 3;
+  ctx.fillStyle = "rgba(255,215,68,.18)"; ctx.fill(); ctx.stroke();
+  ctx.fillStyle = "#ffd744";
+  for (const [x,y] of roiPoints) { ctx.beginPath(); ctx.arc(x*w,y*h,4,0,2*Math.PI); ctx.fill(); }
+  $("#roi-count").textContent = `${roiPoints.length} điểm`;
+}
+function prepareRoi() {
+  resetRoi();
+  if (!videoInput.files.length || !$("#draw-roi").checked) return;
+  const video = roiPreview = document.createElement("video");
+  video.muted = true;
+  video.preload = "auto";
+  video.onloadeddata = () => {
+    roiCanvas.width = Math.min(960, video.videoWidth);
+    roiCanvas.height = Math.max(1, Math.round(roiCanvas.width * video.videoHeight / video.videoWidth));
+    $("#roi-editor").hidden = false;
+    paintRoi();
+  };
+  video.onerror = () => { $("#error").textContent = "Trình duyệt không mở được ảnh xem trước. Hãy dùng video MP4/H.264 hoặc bỏ chọn Vẽ ROI."; };
+  video.src = URL.createObjectURL(videoInput.files[0]);
+}
+roiCanvas.onclick = event => {
+  if (roiPoints.length >= 100 || submitting) return;
+  const r = roiCanvas.getBoundingClientRect();
+  roiPoints.push([(event.clientX-r.left)/r.width, (event.clientY-r.top)/r.height]);
+  paintRoi();
+};
+$("#roi-undo").onclick = () => { roiPoints.pop(); paintRoi(); };
+$("#draw-roi").onchange = prepareRoi;
 videoInput.onchange = () => {
-  if (videoInput.files.length) startAnalysis();
+  prepareRoi();
+  if (videoInput.files.length && !$("#draw-roi").checked) startAnalysis();
 };
 sourceForm.onsubmit = (event) => {
   event.preventDefault();

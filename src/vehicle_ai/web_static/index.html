@@ -12,7 +12,14 @@
 <main>
   <form id="source" class="panel controls">
     <label>Chế độ cho video nhập<select name="file_mode"><option value="scan">Quét toàn bộ video</option><option value="realtime">Phát và nhận diện theo thời gian thực</option></select></label>
-    <label>Nhập video · Chọn tệp để bắt đầu (có thể chọn nhiều)<input name="video" type="file" accept=".mp4,.avi,.mov,.mkv" multiple></label>
+    <label><span><input id="draw-roi" type="checkbox" style="width:auto"> Vẽ ROI trước khi chạy</span></label>
+    <label>Nhập video (có thể chọn nhiều)<input name="video" type="file" accept=".mp4,.avi,.mov,.mkv" multiple></label>
+    <section id="roi-editor" hidden>
+      <p>Bấm lần lượt các góc trên ảnh để khoanh vùng (ít nhất 3 điểm), rồi bấm Phân tích video. Vùng này áp dụng cho tất cả tệp đã chọn.</p>
+      <canvas id="roi-frame" aria-label="Ảnh video để vẽ vùng ROI"></canvas>
+      <button type="button" id="roi-undo">Hoàn tác điểm cuối</button>
+      <span id="roi-count"></span>
+    </section>
     <label>Hoặc URL stream<input name="url" placeholder="rtsp://user:pass@192.168.1.64:554/Streaming/Channels/101"></label>
     <label>Loại URL<select name="source_mode"><option value="auto">Tự động / luồng trực tiếp</option><option value="webpage">Trang web (yt-dlp)</option></select></label>
     <details class="model-settings">

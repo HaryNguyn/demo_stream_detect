@@ -273,7 +273,7 @@ def create_app(store=None):
         from ultralytics import YOLO as _YOLO
         from .inference import crop, locate_plate
         from .ocr import read_plate
-        from .roi import draw_roi
+        from .roi import center_in_roi, draw_roi
 
         if not loaded_models:
             abort(503)
@@ -315,6 +315,8 @@ def create_app(store=None):
             if result.boxes is not None:
                 for box in result.boxes:
                     x1, y1, x2, y2 = map(int, box.xyxy[0].tolist())
+                    if not center_in_roi((x1, y1, x2, y2), frame.shape, cfg.roi):
+                        continue
                     conf = float(box.conf.item())
                     cls_name = result.names.get(int(box.cls.item()), "?")
                     color = (60, 220, 100)
@@ -484,6 +486,12 @@ def create_app(store=None):
         uploads = [item for item in request.files.getlist("video") if item.filename]
         url = request.form.get("url", "").strip()
         options = {key: value.strip() for key, value in request.form.items()}
+        if "roi_points" in options:
+            from .roi import validate_roi
+            try:
+                options["roi_points"] = validate_roi(json.loads(options["roi_points"]))
+            except (ValueError, TypeError, OverflowError) as error:
+                return jsonify(error=f"ROI không hợp lệ: {error}"), 400
         if options.get("file_mode", "scan") not in {"scan", "realtime"}:
             return jsonify(error="Chế độ chạy video không hợp lệ."), 400
         if options.get("ip_cam_host"):

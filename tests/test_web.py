@@ -161,6 +161,15 @@ class LocalWebTests(unittest.TestCase):
     def test_stop_when_idle(self):
         self.assertEqual(self.client.post("/api/stop").json["status"], "idle")
 
+    def test_upload_rejects_invalid_drawn_roi_before_starting(self):
+        response = self.client.post("/api/analyze", data={
+            "video": (BytesIO(b"video"), "sample.mp4"),
+            "roi_points": "[[0,0],[1,1],[0.5,0.5]]",
+        })
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("ROI", response.json["error"])
+        self.assertEqual(self.client.get("/api/status").json["status"], "idle")
+
     def test_duration_limit_applies_only_to_stream_with_either_upload_speed(self):
         for preset, stride, size in (("custom", 1, 640), ("auto", 3, 416), ("fast", 4, 640)):
             with self.subTest(preset=preset):

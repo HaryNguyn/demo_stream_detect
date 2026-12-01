@@ -36,7 +36,9 @@ def prepare_models(options, *, ocr_only=False):
             plate_confirm_margin=float(options.get("plate_confirm_margin") or 1.0),
             keep_low_confidence=options.get("keep_low_confidence", "true") == "true",
         )
-    if options.get("roi_path"):
+    if "roi_points" in options:
+        config.roi = options["roi_points"]
+    elif options.get("roi_path"):
         roi = json.loads(Path(options["roi_path"]).read_text(encoding="utf-8"))
         config.roi = validate_roi(roi["points"])
     apply_speed_preset(config, options.get("speed_preset"))
