@@ -62,6 +62,16 @@ def create_app(store=None):
             file_config.detector_frame_stride = {"auto": 3, "fast": 4}.get(preset, 1)
             file_config.preview_fps = min(config.preview_fps, 4)
             scan_files = options.get("file_mode", "scan") == "scan"
+            if (preset == "auto" and config.device == "cpu"
+                    and (not scan_files or any(is_url for _, _, is_url in sources))):
+                # The latest-frame queue already sheds stale frames. Keep every
+                # new frame eligible and bound the expensive per-track work.
+                config = replace(config, detector_imgsz=min(config.detector_imgsz, 416),
+                                 plate_imgsz=min(config.plate_imgsz, 320),
+                                 max_recognitions_per_frame=1,
+                                 sample_interval_seconds=max(config.sample_interval_seconds, 0.8))
+            if options.get("live_preview_fps"):
+                config = replace(config, preview_fps=int(options["live_preview_fps"]))
             playback_config = file_config if scan_files and any(not is_url for _, _, is_url in sources) else config
             # Reuse the playback detector settings for interactive frame analysis.
             loaded_models.update(config=playback_config, logo=logo, plate=plate, recognizer=recognizer)
@@ -486,6 +496,8 @@ def create_app(store=None):
         uploads = [item for item in request.files.getlist("video") if item.filename]
         url = request.form.get("url", "").strip()
         options = {key: value.strip() for key, value in request.form.items()}
+        if options.get("live_preview_fps") and options["live_preview_fps"] not in {"15", "30", "60"}:
+            return jsonify(error="FPS hiển thị phải là 15, 30 hoặc 60."), 400
         if "roi_points" in options:
             from .roi import validate_roi
             try:

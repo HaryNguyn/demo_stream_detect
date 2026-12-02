@@ -67,15 +67,16 @@ def analyze_video(path, camera, vehicle_weights, logo_model=None, plate_model=No
             progress = PlaybackProgress()
             overlay_lock = Lock()
             overlay = None
-            preview_clock = {"last": -math.inf}
+            # Schedule by source frame number: a slightly early frame at 30 Hz
+            # should not be dropped when the display target is also 30 Hz.
+            preview_step = max(1.0, fps / config.preview_fps)
+            next_preview_frame = 1.0
 
             def preview_frame(number, frame_total, frame):
-                if not on_frame:
+                nonlocal next_preview_frame
+                if not on_frame or number < next_preview_frame:
                     return
-                now = monotonic()
-                if now - preview_clock["last"] < 1.0 / config.preview_fps:
-                    return
-                preview_clock["last"] = now
+                next_preview_frame += (1 + math.floor((number - next_preview_frame) / preview_step)) * preview_step
                 with overlay_lock:
                     snapshot = overlay
                 if overlay_style == "anpr":

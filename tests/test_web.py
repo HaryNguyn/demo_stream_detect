@@ -195,14 +195,15 @@ class LocalWebTests(unittest.TestCase):
                 self.assertEqual(
                     [(run["max_seconds"], run["scan"], run["config"].detector_frame_stride,
                       run["config"].detector_imgsz) for run in runs],
-                    [(0, True, stride, size), (0, True, stride, size), (5, False, 2, 640)],
+                     [(0, True, stride, size), (0, True, stride, size),
+                      (5, False, 2, 416 if preset == "auto" else 640)],
                 )
                 self.assertEqual(self.client.get("/api/status").json["status"], "done")
 
     def test_realtime_upload_publishes_preview_without_url(self):
         with patch("vehicle_ai.web.Thread") as thread:
             response = self.client.post("/api/analyze", data={
-                "video": (BytesIO(b"video"), "sample.mp4"), "file_mode": "realtime",
+                "video": (BytesIO(b"video"), "sample.mp4"), "file_mode": "realtime", "speed_preset": "auto",
             })
         self.assertEqual(response.status_code, 202)
         worker = thread.call_args.kwargs
@@ -211,6 +212,8 @@ class LocalWebTests(unittest.TestCase):
         def play(*args, **kwargs):
             self.assertTrue(kwargs["realtime"])
             self.assertFalse(kwargs["scan"])
+            self.assertEqual(kwargs["config"].max_recognitions_per_frame, 1)
+            self.assertEqual(kwargs["config"].detector_imgsz, 416)
             kwargs["on_frame"](1, 10, np.zeros((10, 10, 3), dtype=np.uint8))
 
         with (

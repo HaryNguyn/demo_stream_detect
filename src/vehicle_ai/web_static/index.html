@@ -39,6 +39,7 @@
     </details>
     <label id="stream-duration" hidden>Giới hạn URL/camera (giây, 0 = tới khi dừng)<input name="max_seconds" type="number" min="0" value="60" required disabled></label>
     <label>Hiển thị nhận diện<select name="overlay_style"><option value="anpr">ANPR · Khung biển số (như demo)</option><option value="vehicle">Khung toàn xe + thông tin</option></select></label>
+    <label>FPS hiển thị khi chạy realtime<select name="live_preview_fps"><option value="">Theo cấu hình</option><option value="15">15 FPS</option><option value="30" selected>30 FPS</option><option value="60">60 FPS</option></select></label>
     <label>Tốc độ xử lý<select name="speed_preset"><option value="auto" selected>Tự động · ưu tiên tốc độ cho video</option><option value="custom">Tùy chỉnh · theo cấu hình</option><option value="fast">Nhanh · ưu tiên FPS</option><option value="balanced">Cân bằng</option><option value="accurate">Chính xác · chậm hơn</option></select></label>
     <button id="start" type="submit">▶ Phân tích video</button>
     <button id="stop" type="button" disabled>■ Dừng phiên phân tích</button>
