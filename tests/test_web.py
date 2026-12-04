@@ -296,6 +296,17 @@ class LocalWebTests(unittest.TestCase):
             self.assertIn("29A12345", response.data.decode("utf-8-sig"))
             self.assertIn("attachment", response.headers["Content-Disposition"])
 
+    def test_video_plate_csv_matches_image_columns(self):
+        self.store.append({"Camera": '1 · =test,"1".mp4', "Biển số": "29A12345",
+                           "Điểm biển": 0.94, "confidence_status": "low"})
+        with self.client.get("/api/events.csv?format=plate") as response:
+            rows = list(csv.reader(StringIO(response.data.decode("utf-8-sig"))))
+        self.assertEqual(rows, [
+            ["Tên tệp", "Biển chuẩn", "Biển OCR", "Kết quả", "Điểm detect biển (0–1)",
+             "Điểm OCR (0–1)", "Biến thể OCR", "ms máy chủ", "Lỗi"],
+            ["'=test,\"1\".mp4", "", "29A12345", "Cần xác nhận", "", "0.94", "", "", ""],
+        ])
+
     def test_rejection_reasons_are_exposed_in_events_and_csv(self):
         self.store.append({
             "Camera": "test", "Track ID": 1, "Biển số": "29A12345",

@@ -149,8 +149,12 @@ def _ocr_plate(recognizer, plate_image, *, fast=False):
     original = timed_stage("ocr", inspect_plates, recognizer, [plate_image])[0]
     if original["accepted"] and original["score"] >= 0.92 and _standard_plate(original["text"]):
         return {**original, "variant": "original"}
-    variants = []
-    for padding in (4, 16):
+    gray = (cv2.cvtColor(plate_image, cv2.COLOR_BGR2GRAY)
+            if plate_image.ndim == 3 else plate_image)
+    contrast = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(4, 4)).apply(gray)
+    variants = [("clahe", cv2.cvtColor(contrast, cv2.COLOR_GRAY2BGR))]
+    # Keep the fast retry batch small: use CLAHE instead of the wider border.
+    for padding in ((4,) if fast else (4, 16)):
         variants.append((f"padding_{padding}", cv2.copyMakeBorder(
             plate_image, padding, padding, padding, padding, cv2.BORDER_REPLICATE,
         )))
@@ -159,8 +163,6 @@ def _ocr_plate(recognizer, plate_image, *, fast=False):
         variants.append(("upscale", cv2.resize(
             plate_image, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC,
         )))
-        gray = (cv2.cvtColor(plate_image, cv2.COLOR_BGR2GRAY)
-                if plate_image.ndim == 3 else plate_image)
         _, binary = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
         variants.append(("threshold", cv2.cvtColor(binary, cv2.COLOR_GRAY2BGR)))
         orientations.append(("rotate_180", cv2.rotate(plate_image, cv2.ROTATE_180)))

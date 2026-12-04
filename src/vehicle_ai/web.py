@@ -3,6 +3,7 @@ import math
 import csv
 import io
 import json
+import re
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -402,6 +403,26 @@ def create_app(store=None):
     @app.get("/api/events.csv")
     def export_csv():
         rows = recognized_events()
+        if request.args.get("format") == "plate":
+            buffer = io.StringIO()
+            writer = csv.writer(buffer, quoting=csv.QUOTE_ALL)
+            writer.writerow(["Tên tệp", "Biển chuẩn", "Biển OCR", "Kết quả",
+                             "Điểm detect biển (0–1)", "Điểm OCR (0–1)", "Biến thể OCR",
+                             "ms máy chủ", "Lỗi"])
+            for row in rows:
+                source = re.sub(r"^\d+ · ", "", row.get("Camera") or "")
+                plate = row.get("Biển số") or ""
+                samples = (row.get("images") or {}).get("plate", [])
+                best = max((sample for sample in samples if sample.get("recognized_plate") == plate),
+                           key=lambda sample: sample.get("ocr_score", 0), default={})
+                status = "Cần xác nhận" if row.get("confidence_status") == "low" else "Thiếu nhãn"
+                values = [source, "", plate, status, best.get("detection_score"),
+                          row.get("Điểm biển"), "", "", ""]
+                writer.writerow("'" + value if isinstance(value, str)
+                                and re.match(r"^\s*[=+@-]|^[\t\r\n]", value) else value
+                                for value in values)
+            return send_file(io.BytesIO(buffer.getvalue().encode("utf-8-sig")), mimetype="text/csv",
+                             as_attachment=True, download_name="ket-qua-nhan-dien-video.csv")
         fields = ["Camera", "Track ID", "Biển số", "Loại xe", "Hãng", "Điểm hãng",
                   "Điểm biển", "confidence_status", "Xuất hiện (giây)", "Kết thúc (giây)",
                   "rejection_reasons", "event_id", "recorded_at"]
