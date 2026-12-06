@@ -37,7 +37,7 @@ class PipelineConfig:
     plate_confirm_mean: float = 0.85
     crop_vehicle_roi: bool = True
     vehicle_roi_padding: float = 0.05
-    plate_imgsz: int = 320
+    plate_imgsz: int = 640
     plate_lower_fraction: float = 1.0
     plate_reuse_padding: float = 0.3
     plate_full_scan_interval: int = 5
@@ -150,17 +150,17 @@ def load_config(path):
 SPEED_PRESETS = {
     # Fewer pixels, longer sampling gaps and a shorter OCR queue for higher FPS.
     "fast": {
-        "detector_imgsz": 416, "sample_interval_seconds": 0.8,
-        "max_recognitions_per_frame": 2, "ocr_top_k": 2, "plate_imgsz": 320,
+        "detector_imgsz": 416, "sample_interval_seconds": 0.4,
+        "max_recognitions_per_frame": 2, "ocr_top_k": 2, "plate_imgsz": 640,
         "detector_frame_stride": 2, "preview_fps": 12, "scan_queue_size": 8,
     },
     "balanced": {
-        "detector_imgsz": 512, "sample_interval_seconds": 0.6,
-        "max_recognitions_per_frame": 2, "ocr_top_k": 3, "plate_imgsz": 384,
+        "detector_imgsz": 512, "sample_interval_seconds": 0.4,
+        "max_recognitions_per_frame": 2, "ocr_top_k": 3, "plate_imgsz": 640,
         "detector_frame_stride": 1, "preview_fps": 15,
     },
     "accurate": {
-        "detector_imgsz": 640, "sample_interval_seconds": 0.5,
+        "detector_imgsz": 640, "sample_interval_seconds": 0.3,
         "max_recognitions_per_frame": 2, "ocr_top_k": 4, "plate_imgsz": 640,
         "detector_frame_stride": 1, "preview_fps": 15,
     },

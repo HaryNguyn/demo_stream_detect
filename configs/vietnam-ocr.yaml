@@ -14,7 +14,7 @@ vehicle_classes:
   7: Xe tải
 detector_confidence: 0.2
 plate_confidence: 0.5
-sample_interval_seconds: 0.5
+sample_interval_seconds: 0.3
 track_timeout_seconds: 2.0
 # Recognition budget per inference frame (preview runs independently).
 detector_imgsz: 640
@@ -24,8 +24,8 @@ min_vehicle_width: 120
 min_plate_width: 32
 # 0 disables sharpness filtering; tune for the camera resolution.
 min_plate_sharpness: 30.0
-plate_confirm_reads: 3
-plate_confirm_score: 3.0
+plate_confirm_reads: 2
+plate_confirm_score: 1.8
 plate_confirm_mean: 0.85
 crop_vehicle_roi: true
 vehicle_roi_padding: 0.05
