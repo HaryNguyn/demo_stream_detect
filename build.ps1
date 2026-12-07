@@ -18,14 +18,18 @@ try {
     }
     & $python -m pip install -e . "pyinstaller>=6.12,<7"
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
-    & $python -m PyInstaller --onedir --noconfirm --noupx --name VehicleAI `
-        --specpath build --paths src --collect-data vehicle_ai --collect-data ultralytics `
+    & $python -m PyInstaller --onedir --noconfirm --noupx --name VehicleAI --icon "$PSScriptRoot\plate.ico" `
+        --specpath build --distpath build\package --paths src --collect-data vehicle_ai --collect-data ultralytics `
         --collect-binaries onnxruntime --hidden-import lap --hidden-import dill `
-        --hidden-import torchvision --collect-submodules yt_dlp "$PSScriptRoot\app.py"
+        --hidden-import torchvision --add-binary "$PSScriptRoot\.venv312\Lib\site-packages\torchvision\*.pyd;torchvision" `
+        --collect-submodules yt_dlp "$PSScriptRoot\app.py"
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
-    Copy-Item models, configs -Destination dist\VehicleAI -Recurse -Force
-    & $python -c "from shutil import make_archive; make_archive('build/VehicleAI', 'zip', 'dist', 'VehicleAI')"
+    & ".\build\package\VehicleAI\VehicleAI.exe" --check-build
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    Copy-Item models, configs -Destination build\package\VehicleAI -Recurse -Force
+    & $python -c "from shutil import make_archive; make_archive('build/VehicleAI', 'zip', 'build/package', 'VehicleAI')"
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    New-Item -ItemType Directory -Force dist | Out-Null
     Move-Item build\VehicleAI.zip dist\VehicleAI.zip -Force
     Write-Host "Created dist\VehicleAI.zip"
 } finally {

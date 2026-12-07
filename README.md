@@ -75,35 +75,54 @@ docs/                 Hướng dẫn và báo cáo
 Các checkout `third_party` và archive bên ngoài đã được xóa; thông tin nguồn
 vẫn được lưu trong [tổng quan dự án](docs/TONG_QUAN.md#giới-hạn-và-nguồn-tham-khảo).
 
-## Build bản Windows (.zip chứa .exe)
+## Build và đóng gói
 
-Sau khi tạo `.venv312` theo mục **Chạy**, chạy `.\build.ps1` từ PowerShell.
-Giải nén **toàn bộ** `dist\VehicleAI.zip` vào một thư mục có quyền ghi, chạy
-`VehicleAI\VehicleAI.exe` rồi mở http://127.0.0.1:8000. Giữ cửa sổ chương trình
-mở khi sử dụng; nhấn `Ctrl+C` để dừng. Bản ZIP gồm thư viện Python, giao diện,
-`models/` và `configs/`; máy chạy không cần cài Python. Nguồn stream vẫn cần
-FFmpeg trong PATH. Có thể đặt `.env` riêng cạnh file `.exe`.
+Chọn **ZIP** để chạy ứng dụng trên máy Windows không cài Python, **wheel** để cài vào môi trường Python, hoặc **Docker** để chạy web trong container CPU. Chạy các lệnh dưới đây từ thư mục chứa `build.ps1` và `compose.yaml`.
 
-## Build gói Python
+### Bản Windows: ZIP chứa `VehicleAI.exe`
 
-Từ PowerShell trên Windows, chạy `.\build.ps1 -Wheel`. Script dùng `.venv312` nếu
-có, hoặc Python 3.12 qua `py -3.12`. Trên Linux/macOS, chạy
-`python3.12 -m pip wheel --no-deps --wheel-dir dist .`.
-
-Kết quả là file `.whl` trong `dist/`, chứa package `vehicle_ai`, giao diện
-web và lệnh `vehicle-ai`. Model, cấu hình trong `configs/` và dữ liệu được
-quản lý riêng; các thư viện phụ thuộc được pip cài khi cài wheel.
-
-## Docker CPU
+Máy build cần Windows, PowerShell và Python 3.12. Kiểm tra `models/` có đủ trọng số ở mục **Model và dữ liệu** trước khi đóng gói: script sao chép các file hiện có vào bản ZIP.
 
 ```powershell
-docker compose build
-docker compose --profile ui up -d ui
+if (!(Test-Path .\.venv312\Scripts\python.exe)) { py -3.12 -m venv .venv312 }
+.\build.ps1
 ```
 
-Model/config/data mount riêng; `.env` không đóng vào image.
-Mở http://127.0.0.1:8000 sau khi container khởi động.
-Tệp SQLite được lưu trên máy chủ qua thư mục `runtime/` đã mount.
+Script cài các thư viện và PyInstaller vào `.venv312`. Khi thấy `Created dist\VehicleAI.zip`, dùng **`dist\VehicleAI.zip`** để chuyển sang máy đích.
+
+Mỗi lần build, script chạy chính `VehicleAI.exe --check-build` trước khi tạo ZIP: kiểm tra phép toán `torchvision::nms` và xác nhận Windows đã áp dụng thiết lập không giảm tốc CPU cho tiến trình server. Bản `.exe` tự áp dụng thiết lập này mỗi lần khởi động; không cần đổi chế độ nguồn của máy. Để cập nhật, giải nén ZIP mới vào thư mục riêng; bản server đang chạy vẫn dùng mã cũ cho đến khi bạn khởi chạy bản mới.
+
+1. Giải nén **toàn bộ ZIP** vào thư mục có quyền ghi. Giữ `VehicleAI.exe` cùng các thư mục thư viện, `models/` và `configs/` đi kèm.
+2. Nếu cần cấu hình riêng, đặt `.env` cạnh `VehicleAI.exe`. Nếu dùng nguồn stream, cài FFmpeg trên máy đích và thêm vào `PATH`.
+3. Chạy `VehicleAI\VehicleAI.exe`, giữ cửa sổ chương trình mở và truy cập <http://127.0.0.1:8000>. Kiểm tra trạng thái tại <http://127.0.0.1:8000/api/status>. Nhấn `Ctrl+C` trong cửa sổ chương trình để dừng.
+
+### Gói Python: wheel (`.whl`)
+
+Trên Windows, script dùng `.venv312` nếu có, nếu không sẽ gọi `py -3.12`:
+
+```powershell
+.\build.ps1 -Wheel
+```
+
+Trên Linux/macOS, chạy lệnh tương đương:
+
+```sh
+python3.12 -m pip wheel --no-deps --wheel-dir dist .
+```
+
+File `.whl` trong `dist/` chứa package `vehicle_ai`, giao diện web và lệnh `vehicle-ai`. Trong môi trường Python 3.12 đích, chạy `python -m pip install "<đường-dẫn-tới-file.whl>"` rồi kiểm tra bằng `vehicle-ai --help`. Pip cài các thư viện phụ thuộc; cần cung cấp `models/`, `configs/` và dữ liệu riêng khi chạy nhận diện.
+
+### Docker CPU: build và chạy web
+
+Cần Docker có lệnh `docker compose`. Trong PowerShell, tạo `.env` nếu chưa có, sau đó build image và khởi động dịch vụ `ui`:
+
+```powershell
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
+docker compose --profile ui up --build -d ui
+docker compose --profile ui ps
+```
+
+Khi `ui` báo `healthy`, mở <http://127.0.0.1:8000>. Dịch vụ đọc `models/` và `configs/` từ máy chủ; SQLite và ảnh bằng chứng được ghi vào `runtime/`. Nếu dịch vụ không khởi động, xem log bằng `docker compose --profile ui logs ui`. Để dừng, chạy `docker compose --profile ui down`.
 
 ## Kiểm tra
 
