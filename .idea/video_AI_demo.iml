@@ -6,6 +6,7 @@
       <sourceFolder url="file://$MODULE_DIR$/.venv312/Lib/site-packages" isTestSource="false" />
       <sourceFolder url="file://$MODULE_DIR$/.venv312/Lib/site-packages/polars/io" isTestSource="false" />
       <sourceFolder url="file://$MODULE_DIR$/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/.venv312/Lib/site-packages/fontTools" isTestSource="false" />
     </content>
     <orderEntry type="inheritedJdk" />
     <orderEntry type="sourceFolder" forTests="false" />

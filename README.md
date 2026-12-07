@@ -75,6 +75,25 @@ docs/                 Hướng dẫn và báo cáo
 Các checkout `third_party` và archive bên ngoài đã được xóa; thông tin nguồn
 vẫn được lưu trong [tổng quan dự án](docs/TONG_QUAN.md#giới-hạn-và-nguồn-tham-khảo).
 
+## Build bản Windows (.zip chứa .exe)
+
+Sau khi tạo `.venv312` theo mục **Chạy**, chạy `.\build.ps1` từ PowerShell.
+Giải nén **toàn bộ** `dist\VehicleAI.zip` vào một thư mục có quyền ghi, chạy
+`VehicleAI\VehicleAI.exe` rồi mở http://127.0.0.1:8000. Giữ cửa sổ chương trình
+mở khi sử dụng; nhấn `Ctrl+C` để dừng. Bản ZIP gồm thư viện Python, giao diện,
+`models/` và `configs/`; máy chạy không cần cài Python. Nguồn stream vẫn cần
+FFmpeg trong PATH. Có thể đặt `.env` riêng cạnh file `.exe`.
+
+## Build gói Python
+
+Từ PowerShell trên Windows, chạy `.\build.ps1 -Wheel`. Script dùng `.venv312` nếu
+có, hoặc Python 3.12 qua `py -3.12`. Trên Linux/macOS, chạy
+`python3.12 -m pip wheel --no-deps --wheel-dir dist .`.
+
+Kết quả là file `.whl` trong `dist/`, chứa package `vehicle_ai`, giao diện
+web và lệnh `vehicle-ai`. Model, cấu hình trong `configs/` và dữ liệu được
+quản lý riêng; các thư viện phụ thuộc được pip cài khi cài wheel.
+
 ## Docker CPU
 
 ```powershell

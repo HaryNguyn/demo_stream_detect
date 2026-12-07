@@ -193,8 +193,9 @@ class WebStreamCapture(FfmpegStreamCapture):
     def __init__(self, url):
         if shutil.which("ffmpeg") is None:
             raise RuntimeError("Không tìm thấy ffmpeg trong PATH.")
+        downloader = ["--yt-dlp"] if getattr(sys, "frozen", False) else ["-m", "yt_dlp"]
         command = [
-            sys.executable, "-m", "yt_dlp", "--no-playlist",
+            sys.executable, *downloader, "--no-playlist",
             "--retries", "5", "--fragment-retries", "5",
             "--format", "bestvideo[ext=mp4]/best[ext=mp4]/best",
         ]
