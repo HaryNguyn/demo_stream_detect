@@ -7,6 +7,7 @@
       <sourceFolder url="file://$MODULE_DIR$/.venv312/Lib/site-packages/polars/io" isTestSource="false" />
       <sourceFolder url="file://$MODULE_DIR$/src" isTestSource="false" />
       <sourceFolder url="file://$MODULE_DIR$/.venv312/Lib/site-packages/fontTools" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/dist/VehicleAI/_internal/torch/distributed/elastic" isTestSource="false" />
     </content>
     <orderEntry type="inheritedJdk" />
     <orderEntry type="sourceFolder" forTests="false" />
