@@ -63,9 +63,9 @@ class ResolutionMeasurementTests(unittest.TestCase):
         self.assertNotIn("plate_imgsz", overrides)
 
     def test_relative_model_paths_are_rebased(self):
-        data = {"vehicle_weights": "../models/yolo11n.pt", "ocr_weights": "C:/abs/ocr.onnx"}
+        data = {"vehicle_weights": "../models/vehicle/yolo11n.pt", "ocr_weights": "C:/abs/ocr.onnx"}
         result = rebase_config_paths(data, "C:/demo/configs", "C:/demo/configs/resolutions")
-        self.assertEqual(result["vehicle_weights"], "../../models/yolo11n.pt")
+        self.assertEqual(result["vehicle_weights"], "../../models/vehicle/yolo11n.pt")
         self.assertEqual(result["ocr_weights"], "C:/abs/ocr.onnx")
 
     def test_video_name_parsing(self):

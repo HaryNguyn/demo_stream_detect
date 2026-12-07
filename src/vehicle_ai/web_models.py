@@ -16,7 +16,7 @@ def prepare_models(options, *, ocr_only=False):
         config = load_config(options.get("config") or "configs/vietnam-ocr.yaml")
     else:
         config = PipelineConfig(
-            vehicle_weights=options.get("vehicle_weights") or "models/yolo11n.pt",
+            vehicle_weights=options.get("vehicle_weights") or "models/vehicle/yolo11n.pt",
             logo_weights=options.get("logo_weights", ""),
             plate_weights=options.get("plate_weights", ""),
             detector_imgsz=int(options.get("detector_imgsz") or 640),

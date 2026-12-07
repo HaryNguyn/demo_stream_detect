@@ -20,7 +20,7 @@ Ví dụ train detector xe từ manifest đã chia:
 
 ```powershell
 & $python -m vehicle_ai train-detector --manifest data/vehicle/split.csv `
-  --classes configs/classes_vehicle.yaml --weights models/yolo11n.pt `
+  --classes configs/classes_vehicle.yaml --weights models/vehicle/yolo11n.pt `
   --device cpu --output runtime/training/vehicle-001
 ```
 

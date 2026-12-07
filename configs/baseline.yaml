@@ -1,10 +1,10 @@
 # Paths are relative to this YAML file.
-vehicle_weights: ../models/yolo11n.pt
-logo_weights: ../models/logo.pt
-plate_weights: ../models/best_stripped.onnx
+vehicle_weights: ../models/vehicle/yolo11n.pt
+logo_weights: ../models/logo/logo.pt
+plate_weights: ../models/plate/best_stripped.onnx
 ocr_engine: cct
-ocr_weights: ../models/ocr_model.onnx
-ocr_config: ../models/ocr_model.yaml
+ocr_weights: ../models/ocr/ocr_model.onnx
+ocr_config: ../models/ocr/ocr_model.yaml
 model_version: baseline-logo26-ocr384bbbd2-plate640-001
 device: cpu
 vehicle_classes:

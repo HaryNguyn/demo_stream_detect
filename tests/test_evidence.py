@@ -8,7 +8,7 @@ import unittest
 from base64 import b64encode
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import cv2
 import numpy as np
@@ -21,51 +21,33 @@ from vehicle_ai.consensus import classification_decisions
 from vehicle_ai.domain import event_from_row
 from vehicle_ai.evaluation import compare_reports, evaluate_events, read_events
 from vehicle_ai.evidence import save_event_images
-from vehicle_ai.persistence import MariaDBEventStore, create_event_store
+from vehicle_ai.persistence import create_event_store
 from vehicle_ai.quality import plate_quality
 from vehicle_ai.result_filter import EvidenceRecorder, unique_results
 from vehicle_ai.storage import ExperimentWriter, MergedExperimentStore
 
 
 class StorageTests(unittest.TestCase):
-    def test_mariadb_writes_metadata_and_image_paths(self):
-        connection = MagicMock()
-        cursor = connection.__enter__.return_value.cursor.return_value.__enter__.return_value
-        with patch.dict(os.environ, {"MARIADB_USER": "test", "MARIADB_PASSWORD": "test"}):
-            with patch.object(MariaDBEventStore, "connect", return_value=connection):
-                store = MariaDBEventStore()
-                cursor.execute.reset_mock()
-                row = {"Camera": "Mới", "Track ID": 12, "Biển số": "30A12345",
-                       "Danh sách ảnh xe": [{"data": "BASE64_SENTINEL"}]}
-                event = store.append(row)
-                sql, values = cursor.execute.call_args.args
-                self.assertIn("INSERT INTO events", sql)
-                self.assertEqual(values[3], "30A12345")
-                self.assertNotIn("BASE64_SENTINEL", str(values))
-                self.assertIn("Danh sách ảnh xe", event)
-                self.assertNotIn("event_id", row)
-                saved = {"detected": [{"path": "vehicle.jpg"}], "plate": []}
-                store.update_images(event["event_id"], saved)
-                sql, values = cursor.execute.call_args.args
-                self.assertIn("UPDATE events", sql)
-                self.assertEqual(json.loads(values[0]), saved)
-                self.assertEqual(values[1], event["event_id"])
-
-    def test_factory_always_uses_mariadb(self):
-        with patch("vehicle_ai.persistence.MariaDBEventStore") as store:
-            self.assertIs(create_event_store(), store.return_value)
-            store.assert_called_once_with()
-
-    def test_mariadb_creates_schema_and_missing_identity_column(self):
-        connection = MagicMock()
-        cursor = connection.__enter__.return_value.cursor.return_value.__enter__.return_value
-        cursor.fetchone.return_value = None
-        with patch.dict(os.environ, {"MARIADB_USER": "test", "MARIADB_PASSWORD": "test"}):
-            with patch.object(MariaDBEventStore, "connect", return_value=connection):
-                MariaDBEventStore()
-        statements = [call.args[0] for call in cursor.execute.call_args_list]
-        self.assertIn("xe_id VARCHAR(255)", statements[0])
-        self.assertTrue(any("ALTER TABLE" in sql for sql in statements))
+    def test_sqlite_reopens_events_and_evidence(self):
+        with TemporaryDirectory() as temp, patch.dict(os.environ, {
+            "VEHICLE_AI_HOME": temp, "VDTC_DB_PATH": "runtime/events.sqlite3",
+        }):
+            store = create_event_store()
+            first = store.append({"Camera": "Mới", "Track ID": 12})
+            samples = [{"data": "BASE64_SENTINEL"}]
+            second = store.append({"Biển số": "30A12345", "Danh sách ảnh xe": samples})
+            self.assertEqual(second["Danh sách ảnh xe"], samples)
+            saved = {"plate": [{"path": "plate.jpg"}], "_recognition": {"confidence_status": "low"}}
+            store.update_images(second["event_id"], saved)
+            reopened = create_event_store()
+            latest, = reopened.recent(limit=1)
+            self.assertEqual(latest["Xe ID"], "30A12345")
+            self.assertEqual(latest["images"], saved)
+            self.assertEqual(latest["confidence_status"], "low")
+            self.assertNotIn("Danh sách ảnh xe", latest)
+            older = reopened.recent()[1]
+            self.assertEqual((older["event_id"], older["Camera"], older["Xe ID"]),
+                             (first["event_id"], "Mới", "TRACK-12"))
 
 
 class SamplingTests(unittest.TestCase):

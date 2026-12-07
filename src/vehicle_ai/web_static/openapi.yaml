@@ -1,0 +1,185 @@
+openapi: 3.0.3
+info:
+  title: Vehicle AI API
+  version: 0.1.0
+  description: Chọn Try it out rồi Execute để gửi yêu cầu tới ứng dụng đang chạy.
+paths:
+  /health:
+    get:
+      tags: [Hệ thống]
+      summary: Kiểm tra máy chủ web có đang phản hồi
+      responses:
+        '200':
+          description: Máy chủ đang chạy.
+          content:
+            application/json:
+              schema: {type: object, properties: {status: {type: string, example: ok}}}
+  /api/config:
+    get:
+      tags: [Video]
+      summary: Xem cấu hình kết nối camera mặc định
+      responses:
+        '200': {description: Các trường ip_cam_* dùng cho biểu mẫu camera.}
+  /api/status:
+    get:
+      tags: [Video]
+      summary: Xem tiến độ tác vụ hiện tại
+      responses:
+        '200':
+          description: Trạng thái, số khung hình đã xử lý và thông báo lỗi.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: {type: string, example: idle}
+                  frame: {type: integer}
+                  total: {type: integer}
+                  error: {type: string}
+  /api/analyze:
+    post:
+      tags: [Video]
+      summary: Bắt đầu phân tích video hoặc nguồn camera
+      description: Chọn tệp MP4, AVI, MOV, MKV hoặc nhập URL nguồn. Sau khi nhận mã 202, xem tiến độ tại GET /api/status.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                video: {type: array, items: {type: string, format: binary}}
+                url: {type: string, description: URL nguồn video hoặc RTSP.}
+                max_seconds: {type: number, minimum: 0, default: 60, description: Thời lượng xử lý nguồn URL.}
+                file_mode: {type: string, enum: [scan, realtime], default: scan}
+                roi_points: {type: string, description: 'Danh sách điểm ROI dạng JSON, ví dụ [[0,0],[1,0],[1,1]].'}
+      responses:
+        '202': {description: Đã khởi động tác vụ nền.}
+        '400': {description: Thiếu nguồn hoặc tham số không hợp lệ.}
+        '409': {description: Đang xử lý một tác vụ khác.}
+  /api/stop:
+    post:
+      tags: [Video]
+      summary: Yêu cầu dừng tác vụ video hiện tại
+      responses:
+        '200': {description: Trạng thái sau yêu cầu dừng.}
+  /api/frame:
+    get:
+      tags: [Video]
+      summary: Lấy ảnh xem trước mới nhất
+      responses:
+        '200': &jpeg
+          description: Ảnh JPEG.
+          content:
+            image/jpeg: {schema: {type: string, format: binary}}
+        '404': {description: Chưa có ảnh xem trước.}
+  /api/video:
+    get:
+      tags: [Video]
+      summary: Phát lại tệp video đầu tiên của phiên tải lên
+      parameters:
+        - {in: header, name: Range, schema: {type: string}, example: 'bytes=0-1023'}
+      responses:
+        '200': {description: Nội dung video.}
+        '206': {description: Phần video được yêu cầu.}
+        '404': {description: Không có tệp video.}
+        '416': {description: Phạm vi byte không hợp lệ.}
+  /api/stream:
+    get:
+      tags: [Video]
+      summary: Xem luồng khung hình JPEG trực tiếp
+      description: Mở /api/stream trong tab riêng để xem khi đang xử lý. Execute có thể chờ đến khi luồng kết thúc.
+      responses:
+        '200': {description: Luồng multipart/x-mixed-replace.}
+  /api/analyze-frame:
+    post:
+      tags: [Video]
+      summary: Phân tích một khung hình bằng model của phiên video
+      requestBody:
+        required: true
+        content:
+          image/jpeg: {schema: {type: string, format: binary}}
+      responses:
+        '200': *jpeg
+        '400': {description: Không đọc được ảnh.}
+        '429': {description: Đang phân tích khung hình khác.}
+        '503': {description: Chưa nạp model video.}
+  /api/frame-events:
+    get:
+      tags: [Kết quả]
+      summary: Lấy các mốc thời gian nhận diện biển số
+      responses:
+        '200': {description: 'Mảng events gồm t, t_end (giây), plate, event_id và confidence.'}
+  /api/events:
+    get:
+      tags: [Kết quả]
+      summary: Liệt kê kết quả nhận diện và liên kết ảnh
+      responses:
+        '200': {description: Danh sách sự kiện sau lọc. Dùng event_id để lấy ảnh.}
+  /api/events.csv:
+    get:
+      tags: [Kết quả]
+      summary: Tải kết quả nhận diện dạng CSV
+      parameters:
+        - {in: query, name: format, schema: {type: string, enum: [plate]}, description: Bỏ trống để tải bảng xe mặc định.}
+      responses:
+        '200': {description: Tệp CSV UTF-8., content: {text/csv: {schema: {type: string}}}}
+  /api/events/{event_id}/images/{kind}:
+    get:
+      tags: [Kết quả]
+      summary: Lấy ảnh xe hoặc biển số của một sự kiện
+      parameters:
+        - {in: path, required: true, name: event_id, schema: {type: string}}
+        - {in: path, required: true, name: kind, schema: {type: string, enum: [detected, plate]}}
+        - {in: query, name: index, schema: {type: integer, minimum: 0}, description: Bỏ trống để chọn ảnh tốt nhất.}
+        - {in: query, name: download, schema: {type: string, enum: ['1']}, description: Tải ảnh dưới dạng tệp đính kèm.}
+      responses:
+        '200': *jpeg
+        '400': {description: index không phải số nguyên.}
+        '404': {description: Không tìm thấy sự kiện hoặc ảnh.}
+  /api/plate/config:
+    get:
+      tags: [Ảnh biển số]
+      summary: Xem tùy chọn OCR và trạng thái tệp model
+      responses:
+        '200': {description: Cấu hình mặc định và danh sách tệp hiện có.}
+  /api/plate/recognize:
+    post:
+      tags: [Ảnh biển số]
+      summary: Đọc biển số từ một hoặc nhiều ảnh
+      description: Chọn ảnh JPG, JPEG, PNG, BMP hoặc WebP. Nếu một ảnh xử lý lỗi, xem trường error trong kết quả của ảnh đó.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [image]
+              properties:
+                image: {type: array, items: {type: string, format: binary}}
+                preview: {type: string, enum: [full, crop, none], description: "Chọn none nếu chỉ cần kết quả OCR, crop để lấy ảnh biển, hoặc full (mặc định) để lấy cả ảnh chú thích khi có."}
+      responses:
+        '200':
+          description: Kết quả theo từng ảnh.
+          content:
+            application/json:
+              schema: {type: object, properties: {results: {type: array, items: {type: object}}}}
+            application/x-ndjson:
+              schema: {type: string, description: Mỗi dòng là một kết quả JSON.}
+        '400': {description: Thiếu ảnh hoặc sai định dạng.}
+  /api/plate/truth:
+    post:
+      tags: [Ảnh biển số]
+      summary: Đọc danh sách biển số chuẩn từ Excel
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: {type: string, format: binary, description: Tệp .xlsx chứa nhãn đối chiếu.}
+      responses:
+        '200': {description: Danh sách nhãn trong trường rows.}
+        '400': {description: Tệp Excel không hợp lệ.}

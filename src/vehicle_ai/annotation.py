@@ -170,7 +170,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--manifests", nargs="+", required=True)
     parser.add_argument("--output", required=True)
-    parser.add_argument("--weights", default="models/yolo11n.pt")
+    parser.add_argument("--weights", default="models/vehicle/yolo11n.pt")
     parser.add_argument("--confidence", type=float, default=0.25)
     parser.add_argument("--imgsz", type=int, default=960)
     args = parser.parse_args()

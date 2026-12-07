@@ -1,9 +1,11 @@
-"""Event repository interface and MariaDB factory."""
+"""Event repository interface and SQLite factory."""
+from pathlib import Path
 from typing import Protocol
 
-from .mariadb import MariaDBEventStore
+from ..settings import get_setting, project_dir
+from .sqlite import SQLiteEventStore
 
-__all__ = ["EventRepository", "MariaDBEventStore", "create_event_store"]
+__all__ = ["EventRepository", "SQLiteEventStore", "create_event_store"]
 
 
 class EventRepository(Protocol):
@@ -13,5 +15,5 @@ class EventRepository(Protocol):
 
 
 def create_event_store() -> EventRepository:
-    """Persist all application events in MariaDB."""
-    return MariaDBEventStore()
+    path = Path(get_setting("VDTC_DB_PATH", "runtime/events.sqlite3")).expanduser()
+    return SQLiteEventStore(project_dir() / path)

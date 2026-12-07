@@ -54,11 +54,11 @@
         <label>Pipeline YAML<input name="config" value="configs/vietnam-ocr.yaml"></label>
       </div>
       <div id="manual-settings" class="settings-grid">
-        <label>Model loại xe<input name="vehicle_weights" placeholder="models/yolo11n.pt"></label>
-        <label>Model logo / hãng<input name="logo_weights" placeholder="models/logo.pt"></label>
-        <label>Model phát hiện biển số<input name="plate_weights" value="models/best_stripped.onnx"></label>
-        <label>Model OCR ONNX<input name="ocr_weights" value="models/ocr_model.onnx"></label>
-        <label>Cấu hình OCR YAML<input name="ocr_config" value="models/ocr_model.yaml"></label>
+        <label>Model loại xe<input name="vehicle_weights" placeholder="models/vehicle/yolo11n.pt"></label>
+        <label>Model logo / hãng<input name="logo_weights" placeholder="models/logo/logo.pt"></label>
+        <label>Model phát hiện biển số<input name="plate_weights" value="models/plate/best_stripped.onnx"></label>
+        <label>Model OCR ONNX<input name="ocr_weights" value="models/ocr/ocr_model.onnx"></label>
+        <label>Cấu hình OCR YAML<input name="ocr_config" value="models/ocr/ocr_model.yaml"></label>
         <label>Kích thước đầu vào detector xe<input name="detector_imgsz" type="number" min="32" step="32" value="640"></label>
         <label>Số xe đọc biển tối đa / frame AI<input name="max_recognitions_per_frame" type="number" min="1" value="2"></label>
         <label>Chiều rộng xe tối thiểu (px)<input name="min_vehicle_width" type="number" min="0" value="120"></label>

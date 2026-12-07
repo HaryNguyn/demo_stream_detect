@@ -1,5 +1,5 @@
 # Vietnam logo taxonomy for NEW training datasets (class IDs follow this order).
-# Remap existing annotations before use; this does not change models/logo.pt.
+# Remap existing annotations before use; this does not change models/logo/logo.pt.
 names:
   - vinfast
   - toyota

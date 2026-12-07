@@ -14,6 +14,7 @@ py -3.12 -m venv .venv312
 ```
 
 - Nhận diện: **http://127.0.0.1:8000**, giao diện HTML/CSS/JavaScript và API Flask. Xem [hướng dẫn vận hành](docs/VAN_HANH.md).
+- Swagger UI: **http://127.0.0.1:8000/docs**. Mở `GET /api/status`, chọn **Try it out → Execute** để xem trạng thái. Để thử OCR, mở `POST /api/plate/recognize` và chọn ảnh ở trường `image`.
 - CLI train và đánh giá: `.\.venv312\Scripts\python.exe -m vehicle_ai --help`.
 
 Máy đã có môi trường thì bỏ bước tạo venv. Linux/macOS dùng `python3.12` và
@@ -26,10 +27,10 @@ Tất cả trọng số nằm trong `models/`:
 
 | File | Nhiệm vụ |
 |---|---|
-| `yolo11n.pt` | Phát hiện xe/loại xe |
-| `best_stripped.onnx` | Phát hiện biển số (mặc định, chạy ở 640px) |
-| `ocr_model.onnx` + YAML | OCR biển Việt Nam (mặc định) |
-| `logo.pt` | Nhận diện 26 hãng xe |
+| `vehicle/yolo11n.pt` | Phát hiện xe/loại xe |
+| `plate/best_stripped.onnx` | Phát hiện biển số (mặc định, chạy ở 640px) |
+| `ocr/ocr_model.onnx` + YAML | OCR biển Việt Nam (mặc định) |
+| `logo/logo.pt` | Nhận diện 26 hãng xe |
 
 Web mặc định dùng `ocr_model.onnx` cùng cấu hình ký tự `ocr_model.yaml`, `best_stripped.onnx` và
 `logo.pt` 26 hãng; UI không còn lựa chọn OCR CCT cũ. Chế độ YAML dùng `configs/vietnam-ocr.yaml`.
@@ -40,8 +41,7 @@ CRNN riêng có công cụ train/export; chưa được chọn làm OCR mặc đ
 ## Cấu hình
 
 - Chép `.env.example` thành `.env` nếu chưa có; giữ `.env` riêng của máy.
-- MariaDB là database duy nhất. Tạo database trước rồi điền các biến `MARIADB_*`
-  trong `.env`; ứng dụng tự tạo bảng `events`. Xem [cấu hình database](docs/VAN_HANH.md#1-cài-đặt-và-chạy-web).
+- SQLite tích hợp sẵn trong Python. Web tự tạo `runtime/events.sqlite3`; đổi đường dẫn bằng `VDTC_DB_PATH`.
 - Ảnh bằng chứng: `runtime/images/`, đổi bằng `VDTC_IMAGE_ROOT`.
 - ROI là file JSON `{"points": [[x,y], ...]}` với tọa độ chuẩn hóa 0–1; chọn ở UI
   nhận diện hoặc truyền `--roi-file` cho CLI. Danh sách kết quả và CSV chỉ trả xe
@@ -84,7 +84,7 @@ docker compose --profile ui up -d ui
 
 Model/config/data mount riêng; `.env` không đóng vào image.
 Mở http://127.0.0.1:8000 sau khi container khởi động.
-MariaDB trên Windows host dùng `host.docker.internal` khi truy cập từ Docker.
+Tệp SQLite được lưu trên máy chủ qua thư mục `runtime/` đã mount.
 
 ## Kiểm tra
 

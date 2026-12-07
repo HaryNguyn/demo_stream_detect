@@ -22,7 +22,7 @@ def encode_crop(image):
         "encoding": "base64",
         "width": int(width),
         "height": int(height),
-        "data": base64.b64encode(encoded.tobytes()).decode("ascii"),
+        "data": base64.b64encode(encoded).decode("ascii"),
     }
 
 

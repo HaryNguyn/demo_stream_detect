@@ -26,10 +26,10 @@ DEFAULT_OPTIONS = {
     "ocr_effort": "full",
     "mode": "manual",
     "config": "configs/vietnam-ocr.yaml",
-    "vehicle_weights": "models/yolo11n.pt",
-    "plate_weights": "models/best_stripped.onnx",
-    "ocr_weights": "models/ocr_model.onnx",
-    "ocr_config": "models/ocr_model.yaml",
+    "vehicle_weights": "models/vehicle/yolo11n.pt",
+    "plate_weights": "models/plate/best_stripped.onnx",
+    "ocr_weights": "models/ocr/ocr_model.onnx",
+    "ocr_config": "models/ocr/ocr_model.yaml",
     "detector_imgsz": "640",
     "plate_imgsz": "auto",
     "ocr_threads": "4",
@@ -584,7 +584,7 @@ def analyze_image(image, models, options, *, preview="full"):
     if overlay is not None:
         ok, encoded = cv2.imencode(".jpg", overlay, [cv2.IMWRITE_JPEG_QUALITY, 88])
         if ok:
-            annotated = base64.b64encode(encoded.tobytes()).decode("ascii")
+            annotated = base64.b64encode(encoded).decode("ascii")
     return {
         "width": width, "height": height, "vehicles": vehicles, "annotated": annotated,
         "detector_candidates": len(detections),

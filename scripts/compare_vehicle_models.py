@@ -19,7 +19,7 @@ CUSTOM_TO_COCO = {0: 2, 1: 3, 2: 5, 3: 7}
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--data", required=True)
-    parser.add_argument("--baseline", default="models/yolo11n.pt")
+    parser.add_argument("--baseline", default="models/vehicle/yolo11n.pt")
     parser.add_argument("--candidate", required=True)
     parser.add_argument("--output", required=True)
     args = parser.parse_args()

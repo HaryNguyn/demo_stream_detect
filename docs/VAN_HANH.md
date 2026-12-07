@@ -1,6 +1,6 @@
 # Cài đặt và vận hành
 
-Chạy lệnh từ thư mục chứa `app.py`. Cần Python 3.12, trọng số trong `models/` và MariaDB cho web. Với nguồn stream, cài FFmpeg vào `PATH`; nguồn trang web được hỗ trợ dùng yt-dlp và có thể cần Node.js. CLI chạy file video không cần MariaDB.
+Chạy lệnh từ thư mục chứa `app.py`. Cần Python 3.12 và trọng số trong `models/`. Với nguồn stream, cài FFmpeg vào `PATH`; nguồn trang web được hỗ trợ dùng yt-dlp và có thể cần Node.js.
 
 ## 1. Cài đặt và chạy web
 
@@ -12,15 +12,7 @@ py -3.12 -m venv .venv312
 Copy-Item .env.example .env  # Chỉ chạy nếu chưa có .env
 ```
 
-Khởi động MariaDB. Dùng tài khoản quản trị để tạo database và tài khoản ứng dụng (thay mật khẩu mẫu):
-
-```sql
-CREATE DATABASE IF NOT EXISTS lane_demo CHARACTER SET utf8mb4;
-CREATE USER IF NOT EXISTS 'vehicle_ai'@'localhost' IDENTIFIED BY 'change-me';
-GRANT SELECT, INSERT, UPDATE, CREATE, ALTER ON lane_demo.* TO 'vehicle_ai'@'localhost';
-```
-
-Điền `MARIADB_HOST`, `MARIADB_PORT`, `MARIADB_DATABASE`, `MARIADB_USER`, `MARIADB_PASSWORD` trong `.env`. Web tự tạo bảng `events`, không tự tạo database. `VDTC_IMAGE_ROOT` đổi nơi lưu ảnh bằng chứng (mặc định `runtime/images/`). Không đưa `.env`, ảnh hoặc video thật lên kho công khai.
+Web tự tạo tệp SQLite `runtime/events.sqlite3`. Đổi vị trí bằng `VDTC_DB_PATH` trong `.env`; đường dẫn tương đối tính từ thư mục dự án. Ảnh bằng chứng vẫn lưu ở `runtime/images/` (đổi bằng `VDTC_IMAGE_ROOT`). Khi chuyển từ MariaDB, tệp SQLite mới bắt đầu rỗng; dữ liệu cũ không tự chuyển.
 
 ```powershell
 .\.venv312\Scripts\python.exe app.py
@@ -52,11 +44,11 @@ Ví dụ chạy với video có sẵn; thay `--source` bằng đường dẫn th
   --source-id video-001 --camera CAM-01 --output runtime/runs/demo-001
 ```
 
-Docker CPU: chuẩn bị `.env`, rồi chạy `docker compose --profile ui up -d --build ui`. Nếu MariaDB ở Windows host, dùng `host.docker.internal` và cấp quyền cho tài khoản kết nối từ container. Các đường dẫn model/ROI phải thấy được từ container; service `ui` mặc định mount `models/`, `configs/` và `runtime/`, không mount `data/`. Compose công bố cổng 8000; chỉ dùng trong môi trường tin cậy.
+Docker CPU: chuẩn bị `.env`, rồi chạy `docker compose --profile ui up -d --build ui`. Service `ui` mount `models/`, `configs/` và `runtime/`; tệp SQLite và ảnh bằng chứng nằm trong `runtime/` trên máy chủ.
 
 ## 4. Xử lý lỗi nhanh
 
-- **Web không khởi động:** kiểm tra MariaDB, database, mật khẩu và quyền theo host kết nối.
+- **SQLite không mở được tệp:** kiểm tra `VDTC_DB_PATH` và quyền ghi thư mục chứa database.
 - **Không mở được stream:** kiểm tra FFmpeg và thử URL luồng bằng trình phát; tránh URL trang quản trị.
 - **Không thấy biển hoặc hãng:** kiểm tra trọng số, ROI, ngưỡng kích thước và phần chẩn đoán. Xe không đọc được biển không hiện trong danh sách mặc định.
 - **Có sự kiện nhưng ảnh trả 404:** kiểm tra `VDTC_IMAGE_ROOT` và file trên đĩa. Xóa ảnh không xóa sự kiện trong database.

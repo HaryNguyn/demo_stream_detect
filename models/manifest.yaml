@@ -4,11 +4,11 @@ baseline:
   upstream_code: https://github.com/HaryNguyn/demo_stream_detect
   upstream_commit: e7a5231
   vehicle:
-    path: yolo11n.pt
+    path: vehicle/yolo11n.pt
     family: Ultralytics YOLO11 COCO
     class_ids: [2, 3, 5, 7]
   plate:
-    path: best_stripped.onnx
+    path: plate/best_stripped.onnx
     imgsz: 640
     sha256_prefix: 40369281C635EA4E
     provenance: 'Ultralytics 8.4.86 YOLO detector exported from DLPlateServer_Portable; 1 class PLATE, dynamic input, exported at imgsz 960, raw output without NMS in graph. Ultralytics YOLO wrapper decodes and applies NMS.'
@@ -18,8 +18,8 @@ baseline:
       report: runtime/evaluation/plate-detector-heldout/comparison.json
       caveat: 'No full-frame plate-box ground truth; proxy metrics only.'
   ocr:
-    path: ocr_model.onnx
-    config: ocr_model.yaml
+    path: ocr/ocr_model.onnx
+    config: ocr/ocr_model.yaml
     decoder: character_slots
     sha256_prefix: 384BBBD2CEA3EF54
     provenance: 'ONNX and matching YAML supplied together. RGB uint8 64x128 input, 10 character slots, dynamic batch, and a separate region output.'
@@ -38,7 +38,7 @@ baseline:
       caveat: 'Config alphabet replaces W with -; the held-out labels contain neither W nor -.'
       report: runtime/evaluation/ocr-vietocr-heldout/comparison.json
   logo:
-    path: logo.pt
+    path: logo/logo.pt
     provenance: '26-class detector retrained from the original 24-class logo.pt by merging logo_24_hang.zip and logo_xe_yolo_dot1.zip; adds vinfast and isuzu, keeps class IDs 0-23, has no other class. Source checkpoint: C:/Users/ADMIN/Downloads/best.pt.'
     sha256_prefix: D89A084706EE8CD9
   note: 'SHA-256 of actual model files is recorded automatically in each experiment run.json. cct_s_v1_vn.*, DetectLisence_YOLO11.pt and the cct_s_v2_global.keras training checkpoint are not kept in the working tree; recover older weights from git history.'

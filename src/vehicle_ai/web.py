@@ -25,6 +25,27 @@ def create_app(store=None):
     from .persistence import create_event_store
 
     app = Flask(__name__, static_folder="web_static", static_url_path="/static")
+
+    @app.get("/health")
+    def health():
+        return jsonify(status="ok")
+
+    @app.get("/docs", strict_slashes=False)
+    def api_docs():
+        cdn = "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.21.0"
+        return f"""<!doctype html><html lang="vi"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vehicle AI API</title><link rel="stylesheet" href="{cdn}/swagger-ui.css">
+<div id="swagger-ui"><a href="/openapi.yaml">Xem đặc tả OpenAPI</a></div>
+<script src="{cdn}/swagger-ui-bundle.js"></script>
+<script>if (window.SwaggerUIBundle) SwaggerUIBundle({{
+  url: "/openapi.yaml", dom_id: "#swagger-ui", validatorUrl: null
+}});</script></html>"""
+
+    @app.get("/openapi.yaml")
+    def openapi():
+        return app.send_static_file("openapi.yaml")
+
     app.config["MAX_CONTENT_LENGTH"] = 4 * 1024**3
     store = store if store is not None else create_event_store()
     lock = Lock()
@@ -382,12 +403,12 @@ def create_app(store=None):
     def events():
         rows = recognized_events()
         for row in rows:
+            row["image_scores"] = {kind: image_score(row, kind) for kind in ("detected", "plate")}
             row["photos"] = {
-                kind: f"/api/events/{row['event_id']}/images/{kind}?q={image_score(row, kind):.6f}"
+                kind: f"/api/events/{row['event_id']}/images/{kind}?q={row['image_scores'][kind]:.6f}"
                 for kind in ("detected", "plate")
                 if (row.get("images") or {}).get(kind)
             }
-            row["image_scores"] = {kind: image_score(row, kind) for kind in ("detected", "plate")}
             row["photo_candidates"] = {
                 kind: [
                     {"url": f"/api/events/{row['event_id']}/images/{kind}?index={index}&q={item.get('quality_score', 0):.6f}",
@@ -646,12 +667,13 @@ def create_app(store=None):
             if Path(item.filename).suffix.lower() not in allowed:
                 return jsonify(error=f"Định dạng ảnh không được hỗ trợ: {item.filename}"), 400
         options = {key: value.strip() for key, value in request.form.items()}
-        compact = options.pop("preview", "") == "crop"
+        preview_mode = options.pop("preview", "")
+        preview_args = {"preview": preview_mode} if preview_mode in {"crop", "none"} else {}
         batch = run_id(options.pop("run_id", None))
         def recognize_file(filename, read):
             try:
                 result = logged_read(batch, filename, lambda: recognize_image(
-                    read(), options, **({"preview": "crop"} if compact else {}),
+                    read(), options, **preview_args,
                 ), input_kind=options.get("input_kind", "auto"))
                 return {**result, "filename": filename}
             except (ValueError, FileNotFoundError) as error:

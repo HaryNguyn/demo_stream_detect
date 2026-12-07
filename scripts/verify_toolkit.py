@@ -69,7 +69,7 @@ def main():
     }
     if args.detector_training:
         trained_detector = train_detector(
-            manifest, ["plate"], str(Path("models/yolo11n.pt").resolve()),
+            manifest, ["plate"], str(Path("models/vehicle/yolo11n.pt").resolve()),
             output / "detector-smoke", epochs=1, batch=1, imgsz=64, device="cpu",
         )
         export_model(trained_detector["best_checkpoint"], "detector", imgsz=64)

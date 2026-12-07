@@ -19,6 +19,7 @@ services:
     ports: ["8000:8000"]
     env_file: .env
     environment:
+      VDTC_DB_PATH: /app/runtime/events.sqlite3
       VDTC_IMAGE_ROOT: /app/runtime/images
     volumes:
       - ./models:/app/models:ro

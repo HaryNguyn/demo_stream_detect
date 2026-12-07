@@ -331,7 +331,7 @@ class PlateImageTests(unittest.TestCase):
             decode_image(b"not-an-image")
 
     def test_analyze_image_reports_classification_and_plate(self):
-        config = PipelineConfig(vehicle_weights="models/yolo11n.pt")
+        config = PipelineConfig(vehicle_weights="models/vehicle/yolo11n.pt")
         models = {
             "config": config, "detector": _Detector(), "logo": _Logo(),
             "plate": _Plate(), "recognizer": _Recognizer(),
@@ -347,7 +347,7 @@ class PlateImageTests(unittest.TestCase):
         self.assertTrue(base64.b64decode(result["annotated"]).startswith(b"\xff\xd8"))
 
     def test_analyze_image_returns_only_configured_vehicles_with_a_plate(self):
-        config = PipelineConfig(vehicle_weights="models/yolo11n.pt")
+        config = PipelineConfig(vehicle_weights="models/vehicle/yolo11n.pt")
         plate = _SecondPlateOnly()
         models = {
             "config": config, "detector": _MixedDetector(), "logo": None,
@@ -361,7 +361,7 @@ class PlateImageTests(unittest.TestCase):
         self.assertEqual(plate.calls, 2)
 
     def test_analyze_image_recovers_plate_when_vehicle_detector_misses(self):
-        config = PipelineConfig(vehicle_weights="models/yolo11n.pt")
+        config = PipelineConfig(vehicle_weights="models/vehicle/yolo11n.pt")
         models = {
             "config": config, "detector": _EmptyDetector(), "logo": None,
             "plate": _Plate(), "recognizer": _Recognizer(),
@@ -375,7 +375,7 @@ class PlateImageTests(unittest.TestCase):
         self.assertEqual(vehicle["plate_text"], "29A12345")
 
     def test_analyze_image_accepts_person_candidate_only_with_plate_below(self):
-        config = PipelineConfig(vehicle_weights="models/yolo11n.pt")
+        config = PipelineConfig(vehicle_weights="models/vehicle/yolo11n.pt")
         models = {
             "config": config, "detector": _RiderDetector(), "logo": None,
             "plate": _RiderPlate(), "recognizer": _Recognizer(),
@@ -390,7 +390,7 @@ class PlateImageTests(unittest.TestCase):
         self.assertGreaterEqual(vehicle["plate_bbox"][1], 140)
 
     def test_analyze_image_does_not_accept_person_without_plate(self):
-        config = PipelineConfig(vehicle_weights="models/yolo11n.pt")
+        config = PipelineConfig(vehicle_weights="models/vehicle/yolo11n.pt")
         models = {
             "config": config, "detector": _RiderDetector(), "logo": None,
             "plate": _NoPlate(), "recognizer": _Recognizer(),
@@ -444,7 +444,7 @@ class PlateWebTests(unittest.TestCase):
         self.assertIn(b'id="queue-items"', response.data)
         self.assertIn(b'id="stop-recognition"', response.data)
         config = self.client.get("/api/plate/config").json
-        self.assertEqual(config["defaults"]["plate_weights"], "models/best_stripped.onnx")
+        self.assertEqual(config["defaults"]["plate_weights"], "models/plate/best_stripped.onnx")
         self.assertIn("plate_weights", config["available"])
         self.assertNotIn("vehicle_weights", config["available"])
 
