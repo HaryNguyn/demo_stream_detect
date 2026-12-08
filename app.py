@@ -20,16 +20,13 @@ def disable_windows_speed_throttling():
     kernel = ctypes.WinDLL("kernel32")
     kernel.GetCurrentProcess.restype = wintypes.HANDLE
     process = wintypes.HANDLE(kernel.GetCurrentProcess())
-    policy = PowerThrottlingState(1, 0, 0)
     process_power_throttling = 4
     execution_speed = 1
-    args = (process, process_power_throttling, ctypes.byref(policy), ctypes.sizeof(policy))
-    if kernel.GetProcessInformation(*args):
-        policy.control |= execution_speed
-        policy.state &= ~execution_speed
-        return bool(kernel.SetProcessInformation(*args) and kernel.GetProcessInformation(*args)
-                    and policy.control & execution_speed and not policy.state & execution_speed)
-    return False
+    # Some Windows builds accept this policy but do not support querying it.
+    policy = PowerThrottlingState(1, execution_speed, 0)
+    return bool(kernel.SetProcessInformation(
+        process, process_power_throttling, ctypes.byref(policy), ctypes.sizeof(policy)
+    ))
 
 
 def main():

@@ -8,6 +8,7 @@
       <sourceFolder url="file://$MODULE_DIR$/src" isTestSource="false" />
       <sourceFolder url="file://$MODULE_DIR$/.venv312/Lib/site-packages/fontTools" isTestSource="false" />
       <sourceFolder url="file://$MODULE_DIR$/dist/VehicleAI/_internal/torch/distributed/elastic" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/build/package/VehicleAI/_internal/torch" isTestSource="false" />
     </content>
     <orderEntry type="inheritedJdk" />
     <orderEntry type="sourceFolder" forTests="false" />

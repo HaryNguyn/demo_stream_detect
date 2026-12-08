@@ -19,7 +19,8 @@ try {
     & $python -m pip install -e . "pyinstaller>=6.12,<7"
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
     & $python -m PyInstaller --onedir --noconfirm --noupx --name VehicleAI --icon "$PSScriptRoot\plate.ico" `
-        --specpath build --distpath build\package --paths src --collect-data vehicle_ai --collect-data ultralytics `
+        --specpath build --distpath build\package --additional-hooks-dir "$PSScriptRoot\packaging\hooks" `
+        --paths src --collect-data vehicle_ai --collect-data ultralytics `
         --collect-binaries onnxruntime --hidden-import lap --hidden-import dill `
         --hidden-import torchvision --add-binary "$PSScriptRoot\.venv312\Lib\site-packages\torchvision\*.pyd;torchvision" `
         --collect-submodules yt_dlp "$PSScriptRoot\app.py"
