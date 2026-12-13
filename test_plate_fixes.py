@@ -1,5 +1,10 @@
 """Sanity test for all 3 plate FP fixes."""
-import ast, pathlib, sys
+import ast
+import pathlib
+
+import numpy as np
+
+from vehicle_ai.quality import plate_quality, MIN_PLATE_ASPECT_SCORE
 
 # --- syntax check ---
 errors = []
@@ -11,8 +16,6 @@ for f in pathlib.Path('src/vehicle_ai').glob('*.py'):
 print('Syntax:', 'ALL OK' if not errors else errors)
 
 # --- quality test ---
-import numpy as np
-from vehicle_ai.quality import plate_quality, MIN_PLATE_ASPECT_SCORE
 
 print(f'MIN_PLATE_ASPECT_SCORE = {MIN_PLATE_ASPECT_SCORE}')
 

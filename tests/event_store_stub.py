@@ -24,5 +24,8 @@ class EventStoreStub:
         row = next(row for row in self.rows if row["event_id"] == event_id)
         row["images"] = deepcopy(images)
 
+    def get(self, event_id):
+        return deepcopy(next((row for row in self.rows if row["event_id"] == event_id), None))
+
     def recent(self, limit=200):
         return deepcopy(self.rows[:limit])

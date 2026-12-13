@@ -11,20 +11,65 @@ from shutil import copyfileobj
 from tempfile import SpooledTemporaryFile, TemporaryDirectory
 from threading import Condition, Event, Lock, Thread
 from time import perf_counter
+from urllib.parse import urlsplit
 
 from flask import Flask, Response, abort, jsonify, request, send_file
 from werkzeug.exceptions import RequestedRangeNotSatisfiable
 
-from .ip_camera import build_rtsp_url, mask_url, validate_stream_url
+from .ip_camera import build_rtsp_url, mask_url, validate_stream_url, validate_webpage_url
 from .settings import get_setting, image_root
 from .read_log import log_video_scan, logged_read, run_id
 from .result_filter import EvidenceRecorder, image_score, plates_only_rows, unique_results
 
 
-def create_app(store=None):
+LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
+CSV_FORMULA = re.compile(r"^\s*[=+@-]|^[\t\r\n]")
+
+
+def csv_safe(value):
+    """Prefix spreadsheet formulas so a filename cannot execute in Excel."""
+    return "'" + value if isinstance(value, str) and CSV_FORMULA.match(value) else value
+
+
+def allowed_hosts(bind_host=None):
+    """Host names the UI answers to; blocks DNS-rebinding pages.
+
+    VDTC_ALLOWED_HOSTS is a comma-separated list; "*" disables the check.
+    """
+    configured = get_setting("VDTC_ALLOWED_HOSTS", "")
+    if configured.strip() == "*":
+        return None
+    hosts = set(LOCAL_HOSTS)
+    hosts.update(item.strip().lower() for item in configured.split(",") if item.strip())
+    if bind_host and bind_host not in {"0.0.0.0", "::"}:
+        hosts.add(bind_host.strip("[]").lower())
+    return hosts
+
+
+def _hostname(netloc):
+    return (urlsplit(f"//{netloc}").hostname or "").lower()
+
+
+def create_app(store=None, *, bind_host=None):
     from .persistence import create_event_store
 
     app = Flask(__name__, static_folder="web_static", static_url_path="/static")
+    hosts = allowed_hosts(bind_host)
+
+    @app.before_request
+    def reject_foreign_requests():
+        # No authentication exists, so a page on another origin must not be able
+        # to start analyses (CSRF) or read results through DNS rebinding.
+        if hosts is not None and _hostname(request.host) not in hosts:
+            abort(403)
+        if request.method in {"GET", "HEAD", "OPTIONS"}:
+            return None
+        if request.headers.get("Sec-Fetch-Site") == "cross-site":
+            abort(403)
+        origin = request.headers.get("Origin")
+        if origin is not None and (origin == "null" or urlsplit(origin).netloc.lower() != request.host.lower()):
+            abort(403)
+        return None
 
     @app.get("/health")
     def health():
@@ -52,7 +97,7 @@ def create_app(store=None):
     frame_changed = Condition(lock)
     stop_requested = Event()
     frame_lock = Lock()          # serialises /api/analyze-frame inference
-    frame_detector = {}          # one stateless detector, reused under frame_lock
+    frame_detector = {}          # detector + plate model owned by /api/analyze-frame only
     loaded_models = {}           # keys: config, logo, plate, recognizer — set by run()
     state = {"status": "idle", "frame": 0, "total": 0, "error": "", "camera": "", "revision": 0,
              "diagnostic": {}, "filter_stats": {}, "plates_only": True,
@@ -76,28 +121,40 @@ def create_app(store=None):
             from .pipeline import analyze_video
             from .web_models import prepare_models
 
+            from .hardware import AUTO_TUNING, current_profile
+
             config, logo, plate, recognizer = prepare_models(options)
             preset = options.get("speed_preset")
+            # "auto" follows the CPU tier measured at startup (see hardware.py).
+            profile = current_profile()
+            tuning = AUTO_TUNING[profile.tier]
             file_config = replace(config)
             if preset == "auto":
-                apply_speed_preset(file_config, "fast")
-            file_config.detector_frame_stride = {"auto": 3, "fast": 4}.get(preset, 1)
+                apply_speed_preset(file_config, tuning["file_preset"])
+            file_config.detector_frame_stride = (tuning["file_stride"] if preset == "auto"
+                                                 else {"fast": 4}.get(preset, 1))
             file_config.preview_fps = min(config.preview_fps, 4)
             scan_files = options.get("file_mode", "scan") == "scan"
             if (preset == "auto" and config.device == "cpu"
                     and (not scan_files or any(is_url for _, _, is_url in sources))):
                 # The latest-frame queue already sheds stale frames. Keep every
                 # new frame eligible and bound the expensive per-track work.
-                config = replace(config, detector_imgsz=min(config.detector_imgsz, 416),
-                                 plate_imgsz=min(config.plate_imgsz, 320),
-                                 max_recognitions_per_frame=1,
-                                 sample_interval_seconds=max(config.sample_interval_seconds, 0.8))
+                live = tuning["live"]
+                config = replace(
+                    config, detector_imgsz=min(config.detector_imgsz, live["detector_imgsz"]),
+                    plate_imgsz=min(config.plate_imgsz, live["plate_imgsz"]),
+                    max_recognitions_per_frame=min(config.max_recognitions_per_frame,
+                                                   live["max_recognitions_per_frame"]),
+                    sample_interval_seconds=max(config.sample_interval_seconds,
+                                                live["sample_interval_seconds"]),
+                )
             if options.get("live_preview_fps"):
                 config = replace(config, preview_fps=int(options["live_preview_fps"]))
             playback_config = file_config if scan_files and any(not is_url for _, _, is_url in sources) else config
             # Reuse the playback detector settings for interactive frame analysis.
             loaded_models.update(config=playback_config, logo=logo, plate=plate, recognizer=recognizer)
-            update(brand_classes=list(logo.names.values()) if logo is not None else [],
+            update(cpu_tier=profile.tier,
+                   brand_classes=list(logo.names.values()) if logo is not None else [],
                    plates_only=config.plates_only,
                    hidden_by_plates_only=0)
             recorder = EvidenceRecorder(
@@ -184,9 +241,9 @@ def create_app(store=None):
                             "elapsed_seconds": round(elapsed, 3),
                             "effective_fps": round(frames / elapsed, 2) if elapsed > 0 else None,
                             "logo_enabled": logo is not None,
-                            "speed_preset": preset or "custom",
-                             "file_mode": "scan" if scan else "realtime",
-                             "detector_frame_stride": (file_config if scan else config).detector_frame_stride,
+                            "speed_preset": preset or "custom", "cpu_tier": profile.tier,
+                            "file_mode": "scan" if scan else "realtime",
+                            "detector_frame_stride": (file_config if scan else config).detector_frame_stride,
                         })
             outcome = "done"
         except Exception as error:
@@ -223,6 +280,9 @@ def create_app(store=None):
             s.pop("_temporary", None)
         started, finished = s.pop("_job_started", None), s.pop("_job_finished", None)
         scan_started, scan_finished = s.pop("_scan_started", None), s.pop("_scan_finished", None)
+        from .hardware import snapshot
+
+        s["hardware"] = snapshot()
         now = perf_counter()
         if started is not None:
             s["elapsed_seconds"] = round((finished if finished is not None else now) - started, 3)
@@ -303,7 +363,7 @@ def create_app(store=None):
         import numpy as np
         import cv2 as _cv2
         from ultralytics import YOLO as _YOLO
-        from .inference import crop, locate_plate
+        from .inference import crop, locate_plate, optional_yolo
         from .ocr import read_plate
         from .roi import center_in_roi, draw_roi
 
@@ -323,15 +383,20 @@ def create_app(store=None):
             abort(429)   # another frame is being analysed right now
         try:
             cfg = loaded_models["config"]
-            plate_model = loaded_models.get("plate")
-            recognizer = loaded_models.get("recognizer")
+            # The background analysis owns loaded_models["plate"]; Ultralytics
+            # predictors are not thread-safe, so this route loads its own copies.
+            plate_weights = cfg.plate_weights if loaded_models.get("plate") is not None else ""
+            recognizer = loaded_models.get("recognizer")  # ONNX/torch inference is thread-safe
             plate_count = 0
             reads = []
 
-            if cfg.vehicle_weights not in frame_detector:
+            key = (cfg.vehicle_weights, plate_weights)
+            if key not in frame_detector:
                 frame_detector.clear()
-                frame_detector[cfg.vehicle_weights] = _YOLO(cfg.vehicle_weights)
-            detector = frame_detector[cfg.vehicle_weights]
+                frame_detector[key] = (_YOLO(cfg.vehicle_weights), optional_yolo(plate_weights))
+            detector, plate_model = frame_detector[key]
+            from .hardware import ensure_torch_threads
+            ensure_torch_threads()
             result = detector.predict(
                 frame,
                 conf=cfg.detector_confidence,
@@ -439,9 +504,7 @@ def create_app(store=None):
                 status = "Cần xác nhận" if row.get("confidence_status") == "low" else "Thiếu nhãn"
                 values = [source, "", plate, status, best.get("detection_score"),
                           row.get("Điểm biển"), "", "", ""]
-                writer.writerow("'" + value if isinstance(value, str)
-                                and re.match(r"^\s*[=+@-]|^[\t\r\n]", value) else value
-                                for value in values)
+                writer.writerow(csv_safe(value) for value in values)
             return send_file(io.BytesIO(buffer.getvalue().encode("utf-8-sig")), mimetype="text/csv",
                              as_attachment=True, download_name="ket-qua-nhan-dien-video.csv")
         fields = ["Camera", "Track ID", "Biển số", "Loại xe", "Hãng", "Điểm hãng",
@@ -452,8 +515,10 @@ def create_app(store=None):
         writer.writeheader()
         for row in rows:
             writer.writerow({
-                **row,
-                "rejection_reasons": json.dumps(row.get("rejection_reasons") or {}, ensure_ascii=False),
+                key: csv_safe(value) for key, value in {
+                    **row,
+                    "rejection_reasons": json.dumps(row.get("rejection_reasons") or {}, ensure_ascii=False),
+                }.items()
             })
         return send_file(io.BytesIO(buffer.getvalue().encode("utf-8-sig")), mimetype="text/csv",
                          as_attachment=True, download_name="ket_qua_xe.csv")
@@ -498,7 +563,7 @@ def create_app(store=None):
     def image(event_id, kind):
         if kind not in ("detected", "plate"):
             abort(404)
-        row = next((row for row in store.recent() if row["event_id"] == event_id), None)
+        row = store.get(event_id)
         if row is None:
             abort(404)
         candidates = (row.get("images") or {}).get(kind, [])
@@ -560,11 +625,17 @@ def create_app(store=None):
             except ValueError as error:
                 return jsonify(error=str(error)), 400
             options["source_mode"] = "auto"
-        if url and options.get("source_mode") != "webpage":
+        if url:
             try:
-                url = validate_stream_url(url)
+                url = (validate_webpage_url(url) if options.get("source_mode") == "webpage"
+                       else validate_stream_url(url))
             except ValueError as error:
                 return jsonify(error=str(error)), 400
+        try:
+            from .web_models import validate_model_paths
+            options = validate_model_paths(options)
+        except ValueError as error:
+            return jsonify(error=str(error)), 400
         try:
             max_seconds = float(request.form.get("max_seconds", "60")) if url else 0
             if not math.isfinite(max_seconds) or max_seconds < 0:
@@ -667,6 +738,11 @@ def create_app(store=None):
             if Path(item.filename).suffix.lower() not in allowed:
                 return jsonify(error=f"Định dạng ảnh không được hỗ trợ: {item.filename}"), 400
         options = {key: value.strip() for key, value in request.form.items()}
+        try:
+            from .web_models import validate_model_paths
+            options = validate_model_paths(options)
+        except ValueError as error:
+            return jsonify(error=str(error)), 400
         preview_mode = options.pop("preview", "")
         preview_args = {"preview": preview_mode} if preview_mode in {"crop", "none"} else {}
         batch = run_id(options.pop("run_id", None))

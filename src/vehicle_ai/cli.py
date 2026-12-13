@@ -166,6 +166,9 @@ def build_parser():
     detector.add_argument("--data", required=True)
     detector.add_argument("--device", default="cpu")
     detector.add_argument("--output", required=True)
+    hardware = sub.add_parser("hardware", help="Dò CPU, đo tốc độ detector và in cấu hình tự chọn.")
+    hardware.add_argument("--weights", default="models/vehicle/yolo11n.pt")
+    hardware.add_argument("--no-benchmark", action="store_true", help="Chỉ đọc thông tin CPU, không đo.")
     return parser
 
 
@@ -221,6 +224,16 @@ def main(argv=None):
                                        known_brands=brand_classes(args.baseline))
             result["delta_from_baseline"] = compare_reports(baseline, result)
             result["baseline"] = baseline
+    elif args.command == "hardware":
+        from .hardware import AUTO_TUNING, benchmark_detector, build_profile, static_profile
+
+        base = static_profile()
+        detector_ms = None if args.no_benchmark else benchmark_detector(
+            args.weights, threads=base.torch_threads)
+        profile = build_profile(detector_ms) if detector_ms is not None else base
+        print(json.dumps({**profile.as_dict(), "auto_tuning": AUTO_TUNING[profile.tier]},
+                         ensure_ascii=False, indent=2))
+        return
     elif args.command == "evaluate-detector":
         from ultralytics import YOLO
         output = Path(args.output).resolve()

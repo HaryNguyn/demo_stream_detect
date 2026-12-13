@@ -4,6 +4,7 @@ This module keeps its own model cache and inference lock. It never touches the
 video state, preview frames, stop event or event store owned by ``web.py``.
 """
 import base64
+from collections import OrderedDict
 import json
 from threading import Lock
 from time import perf_counter
@@ -32,7 +33,7 @@ DEFAULT_OPTIONS = {
     "ocr_config": "models/ocr/ocr_model.yaml",
     "detector_imgsz": "640",
     "plate_imgsz": "auto",
-    "ocr_threads": "4",
+    "ocr_threads": "auto",
     "ocr_batch_size": "8",
     "vehicle_conf": "0.15",
     "plate_conf": "0.50",
@@ -49,7 +50,8 @@ COLORS = [
     (80, 225, 250), (255, 190, 120), (150, 250, 190), (215, 165, 255),
 ]
 
-_models = {}
+MAX_CACHED_MODEL_SETS = 3
+_models = OrderedDict()  # LRU: each option set holds full model copies in RAM
 _cache_lock = Lock()
 _inference_lock = Lock()
 
@@ -70,7 +72,7 @@ def normalize_options(options):
     if values["speed_preset"] not in {"custom", "fast", "balanced", "accurate"}:
         raise ValueError("Tốc độ xử lý không hợp lệ.")
     for key in ("detector_imgsz", "plate_imgsz", "ocr_threads", "ocr_batch_size"):
-        if key == "plate_imgsz" and values[key] == "auto":
+        if key in {"plate_imgsz", "ocr_threads"} and values[key] == "auto":
             continue
         try:
             number = int(values[key])
@@ -116,7 +118,9 @@ def get_models(options, *, ocr_only=False):
     key = json.dumps({k: v for k, v in options.items() if k not in {"input_kind", "ocr_effort"}}, sort_keys=True)
     with _cache_lock:
         cached = _models.get(key)
-        if cached is None:
+        if cached is not None:
+            _models.move_to_end(key)
+        else:
             # The shared model config requires a numeric size. Still-image scans
             # pass the resolved per-image size to predict(), using the same weights.
             model_options = {**options, "plate_imgsz": 640} if options["plate_imgsz"] == "auto" else options
@@ -126,6 +130,8 @@ def get_models(options, *, ocr_only=False):
                 "plate": plate, "recognizer": recognizer,
             }
             _models[key] = cached
+            while len(_models) > MAX_CACHED_MODEL_SETS:
+                _models.popitem(last=False)
         if not ocr_only and cached["plate"] is None:
             cached["plate"] = optional_yolo(cached["config"].plate_weights)
             if cached["plate"] is None:

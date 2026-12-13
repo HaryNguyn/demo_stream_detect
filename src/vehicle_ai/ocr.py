@@ -8,6 +8,10 @@ import yaml
 from .plate_format import plate_format_status
 
 PLATE_CHARACTERS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+MIN_OCR_SCORE = 0.65
+# rec_score is a mean over characters; one doubtful character must not hide
+# behind confident neighbours. Backends without per-character scores skip this.
+MIN_CHARACTER_SCORE = 0.40
 
 
 def read_plate(recognizer, image):
@@ -37,9 +41,11 @@ def inspect_predictions(results):
     for result in results:
         plate = "".join(c for c in result["rec_text"].upper() if c in PLATE_CHARACTERS)
         score = float(result["rec_score"])
+        weakest = float(result.get("min_char_score", 1.0))
         candidate = {
             "text": plate, "score": score,
-            "accepted": 5 <= len(plate) <= 11 and score >= 0.65,
+            "accepted": (5 <= len(plate) <= 11 and score >= MIN_OCR_SCORE
+                         and weakest >= MIN_CHARACTER_SCORE),
             "format_status": plate_format_status(plate),
         }
         if candidate["accepted"]:
@@ -101,4 +107,5 @@ class VietnamesePlateRecognizer:
         return [{
             "rec_text": "".join(text),
             "rec_score": sum(scores) / len(scores) if scores else 0.0,
+            "min_char_score": min(scores) if scores else 0.0,
         }]

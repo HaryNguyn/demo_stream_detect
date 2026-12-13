@@ -94,7 +94,8 @@ class SourceTests(unittest.TestCase):
         for url, http in [("https://example.test/live", True),
                           ("rtsp://example.test/live", False), ("video.mp4", False)]:
             with self.subTest(url=url):
-                with patch.object(sources.shutil, "which", return_value="ffmpeg"):
+                with patch.object(sources.shutil, "which", return_value="ffmpeg"), \
+                        patch.object(sources, "probe_frame_size", return_value=None):
                     with patch.object(sources, "corporate_proxy", return_value="http://proxy:8080"):
                         with patch.object(sources.subprocess, "Popen", return_value=self.make_process()) as popen:
                             capture = sources.FfmpegStreamCapture(url)
@@ -306,6 +307,36 @@ class DetectorStrideTests(unittest.TestCase):
         fed = [call.args[1] for call in session.feed.call_args_list]
         self.assertEqual(fed, [0.0, 0.2, 0.4, 0.6])
         self.assertEqual(session.feed.call_count, 4)
+
+
+
+class ReviewFixTests(unittest.TestCase):
+    def test_one_doubtful_character_rejects_the_read(self):
+        from vehicle_ai.ocr import inspect_predictions
+        self.assertTrue(inspect_predictions([{"rec_text": "29A12345", "rec_score": .9}])["accepted"])
+        weak = inspect_predictions([{"rec_text": "29A12345", "rec_score": .9, "min_char_score": .2}])
+        self.assertFalse(weak["accepted"])
+
+    def test_web_source_is_passed_after_option_terminator(self):
+        def process(*args, **kwargs):
+            child = MagicMock(stderr=io.BytesIO(), stdout=io.BytesIO())
+            child.poll.return_value = 0
+            return child
+
+        with patch.object(sources.shutil, "which", return_value="tool"), \
+                patch.object(sources, "corporate_proxy", return_value=None), \
+                patch.object(sources.subprocess, "Popen", side_effect=process) as popen:
+            sources.WebStreamCapture("web://https://example.test/watch").release()
+            command = popen.call_args_list[0].args[0]
+            self.assertEqual(command[-2:], ["--", "https://example.test/watch"])
+            with self.assertRaises(ValueError):
+                sources.WebStreamCapture("web://--exec=calc")
+
+    def test_csv_safe_neutralises_formulas(self):
+        from vehicle_ai.web import csv_safe
+        self.assertEqual(csv_safe("=1+1"), "'=1+1")
+        self.assertEqual(csv_safe("1 · cam.mp4"), "1 · cam.mp4")
+        self.assertEqual(csv_safe(3), 3)
 
 
 if __name__ == "__main__":

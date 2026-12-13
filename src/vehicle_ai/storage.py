@@ -57,6 +57,12 @@ class MergedExperimentStore:
         self.rows[event_id]["images"] = images
         self.rows[event_id].update(images.get("_recognition", {}))
 
+    def get(self, event_id):
+        return self.rows.get(event_id)
+
+    def recent(self, limit=200):
+        return list(self.rows.values())[-limit:][::-1]
+
     def close(self):
         with (self.directory / "events.merged.jsonl").open("x", encoding="utf-8") as stream:
             for row in self.rows.values():

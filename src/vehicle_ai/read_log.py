@@ -3,7 +3,6 @@ from contextvars import ContextVar
 from datetime import datetime, timezone
 import json
 import logging
-from pathlib import Path
 from threading import Lock
 from time import perf_counter
 from uuid import UUID, uuid4
@@ -68,4 +67,4 @@ def logged_read(batch, filename, recognize, *, input_kind="auto"):
         _active.reset(token)
         record["elapsed_ms"] = round((perf_counter() - started) * 1000, 2)
         record["stages"] = {k: {**v, "ms": round(v["ms"], 2)} for k, v in stages.items()}
-        _append_timing(Path("runtime/read_logs") / f"{batch}.jsonl", record)
+        _append_timing(project_dir() / "runtime" / "read_logs" / f"{batch}.jsonl", record)

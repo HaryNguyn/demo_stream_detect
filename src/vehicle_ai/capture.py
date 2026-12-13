@@ -80,6 +80,32 @@ def open_capture(source):
     return cv2.VideoCapture(source)
 
 
+MAX_STREAM_WIDTH = 1920
+MAX_STREAM_HEIGHT = 1080
+
+
+def probe_frame_size(source):
+    """Native (width, height) from ffprobe, capped at 1080p; None if unknown."""
+    ffprobe = shutil.which("ffprobe")
+    if ffprobe is None:
+        return None
+    options = ["-rtsp_transport", "tcp"] if source.startswith(("rtsp://", "rtsps://")) else []
+    try:
+        output = subprocess.run(
+            [ffprobe, "-v", "error", *options, "-select_streams", "v:0",
+             "-show_entries", "stream=width,height", "-of", "csv=p=0:s=x", source],
+            capture_output=True, text=True, timeout=15, check=True,
+        ).stdout
+        width, height = (int(value) for value in output.strip().splitlines()[0].split("x")[:2])
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        return None
+    if width <= 0 or height <= 0:
+        return None
+    scale = min(1.0, MAX_STREAM_WIDTH / width, MAX_STREAM_HEIGHT / height)
+    # rawvideo bgr24 needs even dimensions for most scalers.
+    return max(2, int(width * scale) // 2 * 2), max(2, int(height * scale) // 2 * 2)
+
+
 def stop_process(process):
     if process.poll() is None:
         process.terminate()
@@ -133,6 +159,11 @@ class FfmpegStreamCapture:
         is_http = stdin is None and url.startswith(("http://", "https://"))
         is_rtsp = stdin is None and url.startswith(("rtsp://", "rtsps://"))
         is_network = is_http or is_rtsp
+        # Keep native resolution (up to 1080p): plates are small, and a fixed
+        # 720p canvas threw away detail from 1080p/4K cameras.
+        size = probe_frame_size(url) if stdin is None else None
+        if size:
+            self.WIDTH, self.HEIGHT = size
         input_options = ["-rw_timeout", "15000000"] if is_network else []
         if is_rtsp:
             # TCP is more reliable than UDP through NAT/firewalls for IP cameras.
@@ -206,7 +237,10 @@ class WebStreamCapture(FfmpegStreamCapture):
         if node:
             command.extend(["--js-runtimes", f"node:{node}"])
         source = url.removeprefix("youtube://").removeprefix("web://")
-        command.extend(["--output", "-", source])
+        if not source.lower().startswith(("http://", "https://")):
+            raise ValueError("Nguồn web phải là URL http(s).")
+        # "--" ends option parsing: a URL can never be read as a yt-dlp flag.
+        command.extend(["--output", "-", "--", source])
         process_env = os.environ.copy()
         if proxy:
             process_env["HTTP_PROXY"] = proxy

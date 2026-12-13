@@ -21,6 +21,15 @@ RESERVED_NAMES = {"CON", "PRN", "AUX", "NUL"} | {
 }
 
 
+def evidence_quality(sample) -> float:
+    """Visual quality used for evidence gates.
+
+    Plate samples rank by visual quality x OCR score; gates already test the
+    OCR score separately, so they compare the visual part alone.
+    """
+    return sample.get("visual_quality_score", sample.get("quality_score", 0))
+
+
 def safe_name(value) -> str:
     name = re.sub(r"[^\w.-]+", "_", str(value)).strip("._")[:100] or "UNKNOWN"
     return f"_{name}" if name.split(".")[0].upper() in RESERVED_NAMES else name

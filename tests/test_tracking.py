@@ -159,6 +159,22 @@ class ROIBatchTests(unittest.TestCase):
         np.testing.assert_allclose(session.last_result.boxes.xyxy[0], [280, 170, 360, 230])
         self.assertIs(session.last_result.orig_img, frame)
 
+    def test_tracks_outside_roi_are_pruned_after_timeout(self):
+        frame = np.zeros((400, 800, 3), np.uint8)
+        detector = Mock()
+        boxes = iter([torch.tensor([[0, 0, 40, 40, 5, .9, 2]]), torch.empty((0, 7))])
+        detector.track.side_effect = lambda image, **kwargs: [
+            Results(image, path="", names={2: "car"}, boxes=next(boxes))]
+        config = PipelineConfig(vehicle_weights="unused", crop_vehicle_roi=False,
+                                roi=[[.5, .5], [1, .5], [1, 1]])
+        session = RecognitionSession(detector, config, "cam")
+        session.feed(frame, 0)
+        self.assertEqual(session.roi_rejected, {5: 1})
+        session.feed(frame, 10)
+        self.assertEqual(session.roi_rejected, {})
+        self.assertEqual(session.diagnostics["rejections"]["roi_rejected"], 1)
+        self.assertEqual(session.diagnostics["roi_rejected_tracks"], 1)
+
     def test_plate_subroi_offsets_and_full_car_fallback(self):
         image = np.zeros((200, 300, 3), np.uint8)
         model = Mock()

@@ -17,8 +17,14 @@ import numpy as np
 from event_store_stub import EventStoreStub
 
 from vehicle_ai.config import PipelineConfig
-from vehicle_ai.settings import get_setting
+from vehicle_ai.settings import get_setting, project_dir
 from vehicle_ai.web import create_app
+
+
+def medium_profile(tier="medium"):
+    from vehicle_ai.hardware import HardwareProfile
+
+    return HardwareProfile("Test CPU", 8, 4, "AVX2", 16.0, 100.0, tier, "benchmark", 3, 3, 1920, 1080)
 
 
 class LocalWebTests(unittest.TestCase):
@@ -28,6 +34,34 @@ class LocalWebTests(unittest.TestCase):
         self.root = Path(self.temporary.name)
         self.store = EventStoreStub()
         self.client = create_app(self.store).test_client()
+        # Pin the CPU tier: "auto" tuning must not depend on the machine running the tests.
+        tier = patch("vehicle_ai.hardware.current_profile", return_value=medium_profile())
+        tier.start()
+        self.addCleanup(tier.stop)
+
+    def test_auto_preset_follows_cpu_tier(self):
+        from vehicle_ai.hardware import AUTO_TUNING
+
+        captured = {}
+        for tier in ("low", "high"):
+            with patch("vehicle_ai.web.Thread") as thread:
+                self.client.post("/api/analyze", data={
+                    "video": (BytesIO(b"video"), "sample.mp4"), "speed_preset": "auto",
+                })
+            worker = thread.call_args.kwargs
+            with (
+                patch("vehicle_ai.hardware.current_profile", return_value=medium_profile(tier=tier)),
+                patch("vehicle_ai.web_models.prepare_models",
+                      return_value=(PipelineConfig(vehicle_weights="v"), None, None, None)),
+                patch("vehicle_ai.pipeline.analyze_video",
+                      side_effect=lambda *a, **k: captured.__setitem__(tier, k["config"])),
+                patch("vehicle_ai.web.log_video_scan"),
+            ):
+                worker["target"](*worker["args"])
+            self.assertEqual(captured[tier].detector_frame_stride, AUTO_TUNING[tier]["file_stride"])
+        self.assertLess(captured["low"].detector_imgsz, captured["high"].detector_imgsz)
+        self.assertEqual(self.client.get("/api/status").json["cpu_tier"], "high")
+        self.assertIn("tier", self.client.get("/api/status").json["hardware"])
 
     def test_page_and_empty_status(self):
         for url in ("/", "/static/app.js"):
@@ -47,7 +81,7 @@ class LocalWebTests(unittest.TestCase):
         self.assertEqual(response.status_code, 202)
         worker = thread.call_args.kwargs
         self.addCleanup(worker["args"][-1].cleanup)
-        config = PipelineConfig(vehicle_weights="v", plate_confidence=.1)
+        config = PipelineConfig(vehicle_weights="v", plate_weights="plate.onnx", plate_confidence=.1)
         plate_detector = Mock()
         recognizer = Mock()
         recognizer.predict.return_value = [{"rec_text": "30A12345", "rec_score": .92}]
@@ -74,7 +108,9 @@ class LocalWebTests(unittest.TestCase):
         ok, encoded = cv2.imencode(".jpg", np.zeros((80, 100, 3), np.uint8))
         self.assertTrue(ok)
 
-        with patch("ultralytics.YOLO", return_value=vehicle_detector) as load:
+        # The route must load its own plate model rather than share the background one.
+        with patch("ultralytics.YOLO", return_value=vehicle_detector) as load, \
+                patch("vehicle_ai.inference.optional_yolo", return_value=plate_detector):
             analyzed = self.client.post(
                 "/api/analyze-frame", data=encoded.tobytes(), content_type="image/jpeg",
             )
@@ -279,15 +315,49 @@ class LocalWebTests(unittest.TestCase):
             response = self.client.post("/api/analyze", data={
                 "video": [(BytesIO(b"a"), "a.mp4"), (BytesIO(b"b"), "b.mov")],
                 "url": "https://example.test/live", "mode": "manual",
-                "roi_path": "roi.json", "vehicle_weights": "custom.pt",
+                "roi_path": "data/roi.json", "vehicle_weights": "models/custom.pt",
             })
             self.assertEqual(response.status_code, 202)
             sources, options, _, temporary = thread.call_args.kwargs["args"]
             self.addCleanup(temporary.cleanup)
             self.assertEqual(len(sources), 3)
             self.assertEqual([source[2] for source in sources], [False, False, True])
-            self.assertEqual(options["vehicle_weights"], "custom.pt")
-            self.assertEqual(options["roi_path"], "roi.json")
+            self.assertEqual(options["vehicle_weights"], str((project_dir() / "models/custom.pt").resolve()))
+            self.assertEqual(options["roi_path"], str((project_dir() / "data/roi.json").resolve()))
+
+    def test_model_paths_outside_project_folders_are_rejected(self):
+        for name, value in (("vehicle_weights", "../evil.pt"), ("vehicle_weights", r"\\host\share\x.pt"),
+                            ("config", "models/vietnam.yaml"), ("plate_weights", "C:/Windows/x.onnx"),
+                            ("ocr_weights", "https://example.test/x.onnx")):
+            with self.subTest(name=name, value=value), patch("vehicle_ai.web.Thread") as thread:
+                response = self.client.post("/api/analyze", data={
+                    "video": (BytesIO(b"a"), "a.mp4"), "mode": "manual", name: value,
+                })
+                self.assertEqual(response.status_code, 400)
+                thread.assert_not_called()
+        response = self.client.post("/api/plate/recognize", data={
+            "image": (BytesIO(b"x"), "a.jpg"), "plate_weights": "../x.onnx",
+        })
+        self.assertEqual(response.status_code, 400)
+
+    def test_webpage_url_cannot_be_a_downloader_option(self):
+        for url in ("--config-location=x.conf", "file:///etc/passwd", "-o x"):
+            with self.subTest(url=url), patch("vehicle_ai.web.Thread") as thread:
+                response = self.client.post("/api/analyze", data={"url": url, "source_mode": "webpage"})
+                self.assertEqual(response.status_code, 400)
+                thread.assert_not_called()
+
+    def test_cross_site_and_rebinding_requests_are_rejected(self):
+        with patch("vehicle_ai.web.Thread") as thread:
+            for headers in ({"Origin": "https://evil.test"}, {"Origin": "null"},
+                            {"Sec-Fetch-Site": "cross-site"}):
+                with self.subTest(headers=headers):
+                    response = self.client.post("/api/stop", headers=headers)
+                    self.assertEqual(response.status_code, 403)
+            self.assertEqual(self.client.get("/api/status", headers={"Host": "evil.test"}).status_code, 403)
+            same = self.client.post("/api/stop", headers={"Origin": "http://localhost"})
+            self.assertEqual(same.status_code, 200)
+            thread.assert_not_called()
 
     def test_csv_download(self):
         self.store.append({"Camera": "Camera 1", "Track ID": 2, "Biển số": "29A12345"})

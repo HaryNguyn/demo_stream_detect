@@ -103,3 +103,12 @@ def mask_url(url):
     if colon:
         credentials = f"{user}:***"
     return f"{prefix}://{credentials}{at}{host}"
+
+
+def validate_webpage_url(url):
+    """Accept only http(s) page URLs for yt-dlp; never anything parsed as an option."""
+    value = str(url or "").strip()
+    parts = urlsplit(value)
+    if parts.scheme.lower() not in {"http", "https"} or not parts.hostname:
+        raise ValueError("URL trang web phải bắt đầu bằng http:// hoặc https:// và có host.")
+    return value

@@ -4,6 +4,39 @@ from pathlib import Path
 
 from .config import PipelineConfig, apply_speed_preset, load_config
 from .roi import validate_roi
+from .settings import project_dir
+
+# Form fields that name files on the server, and the project folders they may use.
+# Model files are unpickled (.pt) and YAML can redirect weights, so a browser
+# must never point them at arbitrary paths or network shares.
+PATH_OPTIONS = {
+    "config": ("configs",),
+    "vehicle_weights": ("models",),
+    "logo_weights": ("models",),
+    "plate_weights": ("models",),
+    "ocr_weights": ("models",),
+    "ocr_config": ("models", "configs"),
+    "roi_path": ("data", "configs"),
+}
+
+
+def validate_model_paths(options):
+    """Return options with server paths resolved inside the allowed project folders."""
+    root = project_dir()
+    clean = dict(options)
+    for name, folders in PATH_OPTIONS.items():
+        value = str(clean.get(name) or "").strip()
+        if not value:
+            continue
+        if value.startswith(("\\\\", "//")) or "://" in value:
+            raise ValueError(f"{name}: không chấp nhận đường dẫn mạng.")
+        path = Path(value)
+        path = (path if path.is_absolute() else root / path).resolve()
+        if not any(path.is_relative_to((root / folder).resolve()) for folder in folders):
+            allowed = ", ".join(f"{folder}/" for folder in folders)
+            raise ValueError(f"{name} phải nằm trong thư mục {allowed} của dự án.")
+        clean[name] = str(path)
+    return clean
 
 
 def prepare_models(options, *, ocr_only=False):
@@ -29,7 +62,8 @@ def prepare_models(options, *, ocr_only=False):
             sample_interval_seconds=float(options.get("sample_interval_seconds") or 0.4),
             plate_imgsz=int(options.get("plate_imgsz") or 640),
             plate_lower_fraction=float(options.get("plate_lower_fraction") or 1.0),
-            ocr_threads=int(options.get("ocr_threads") or 4),
+            ocr_threads=(int(options["ocr_threads"]) if str(options.get("ocr_threads", "")).isdigit()
+                         else "auto"),
             ocr_batch_size=int(options.get("ocr_batch_size") or 8),
             min_image_quality=float(options.get("min_image_quality") or .5),
             min_evidence_detection=float(options.get("min_evidence_detection") or .6),

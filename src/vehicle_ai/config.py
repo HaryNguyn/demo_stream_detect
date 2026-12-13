@@ -42,7 +42,7 @@ class PipelineConfig:
     plate_reuse_padding: float = 0.3
     plate_full_scan_interval: int = 5
     ocr_top_k: int = 4
-    ocr_threads: int = 4
+    ocr_threads: int | str = "auto"  # "auto": chosen from the detected CPU
     ocr_batch_size: int = 8
     scan_queue_size: int = 4   # Decode-to-inference buffer depth when scan=True
     min_image_quality: float = 0.5
@@ -69,9 +69,14 @@ class PipelineConfig:
     # [2.0, 3.5] cho điểm biển thật cao hơn và loại hình vuông/dọc tốt hơn.
     quality_expected_ratios: list[float] = field(default_factory=lambda: [2.0, 3.5])
     plate_confidence: float = 0.5
+    logo_confidence: float = 0.4
 
     def __post_init__(self):
         self.device = str(self.device)
+        if isinstance(self.ocr_threads, str) and self.ocr_threads.strip().lower() == "auto":
+            from .hardware import current_profile
+
+            self.ocr_threads = current_profile(wait=0).ocr_threads
         self.roi = validate_roi(self.roi)
         self.vehicle_classes = {int(key): str(value) for key, value in self.vehicle_classes.items()}
         if not self.vehicle_classes or min(self.vehicle_classes) < 0:
@@ -83,6 +88,8 @@ class PipelineConfig:
             raise ValueError("detector_confidence phải nằm trong (0, 1].")
         if not 0 < self.plate_confidence <= 1:
             raise ValueError("plate_confidence phải nằm trong (0, 1].")
+        if not 0 < self.logo_confidence <= 1:
+            raise ValueError("logo_confidence phải nằm trong (0, 1].")
         if self.ocr_engine not in {"cct", "crnn", "none"}:
             raise ValueError("ocr_engine phải là cct, crnn hoặc none.")
         for name in ("detector_imgsz", "max_recognitions_per_frame", "plate_confirm_reads",

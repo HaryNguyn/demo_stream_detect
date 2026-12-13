@@ -54,8 +54,19 @@ def main():
     parser = argparse.ArgumentParser(description="Vehicle AI local web")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--no-cpu-check", action="store_true",
+                        help="Bỏ đo tốc độ CPU lúc khởi động; tier chọn theo số nhân.")
     args = parser.parse_args()
-    create_app().run(host=args.host, port=args.port, threaded=True)
+    import logging
+
+    from vehicle_ai.hardware import start_profile_job
+    from vehicle_ai.settings import project_dir
+
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    # Background job: inspect the CPU and time the detector while the server starts.
+    start_profile_job(str(project_dir() / "models" / "vehicle" / "yolo11n.pt"),
+                      benchmark=not args.no_cpu_check)
+    create_app(bind_host=args.host).run(host=args.host, port=args.port, threaded=True)
 
 if __name__ == "__main__":
     multiprocessing.freeze_support()

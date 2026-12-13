@@ -59,7 +59,7 @@
         <label>Kích thước detector biển (px)<input name="plate_imgsz" list="plate-sizes" value="auto" required pattern="auto|[1-9][0-9]*" title="Nhập auto để tự chọn theo ảnh, hoặc một kích thước bằng pixel"></label>
         <datalist id="plate-sizes"><option value="auto">Tự động theo từng ảnh</option><option value="640"></option><option value="960"></option></datalist>
         <label>Ngưỡng detector biển (0–1)<input name="plate_conf" type="number" min="0" max="1" step="0.05" value="0.50"></label>
-        <label>Số luồng CPU cho OCR<input name="ocr_threads" type="number" min="1" value="4"></label>
+        <label>Số luồng CPU cho OCR<input name="ocr_threads" type="number" min="1" placeholder="Tự động theo CPU"></label>
         <label>Số biển tối đa / batch OCR<input name="ocr_batch_size" type="number" min="1" value="8"></label>
       </div>
     </details>

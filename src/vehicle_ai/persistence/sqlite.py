@@ -34,10 +34,7 @@ class SQLiteEventStore:
         event["Xe ID"] = event.get("Biển số") or f"TRACK-{event.get('Track ID', 0)}"
         # Persist only scalar metadata. The recorder needs the original samples
         # in the returned event to write evidence files before update_images().
-        meta = {k: event.get(k, "") for k in ("Camera", "Xe ID", "Loại xe", "Hãng", "Biển số")}
-        meta.update({k: event.get(k, 0) for k in (
-            "Track ID", "Xuất hiện (giây)", "Kết thúc (giây)", "Điểm hãng", "Điểm biển",
-        )})
+        meta = self._metadata(event)
         with self.connect() as db:
             db.execute("INSERT INTO events(event_id, recorded_at, metadata, images) VALUES (?, ?, ?, ?)",
                        (event["event_id"], event["recorded_at"], json.dumps(meta, ensure_ascii=False),
@@ -49,15 +46,36 @@ class SQLiteEventStore:
             db.execute("UPDATE events SET images=? WHERE event_id=?",
                        (json.dumps(saved, ensure_ascii=False), event_id))
 
+    @staticmethod
+    def _metadata(event):
+        meta = {k: event.get(k, "") for k in ("Camera", "Xe ID", "Loại xe", "Hãng", "Biển số")}
+        meta.update({k: event.get(k, 0) for k in (
+            "Track ID", "Xuất hiện (giây)", "Kết thúc (giây)", "Điểm hãng", "Điểm biển",
+        )})
+        return meta
+
+    def update_metadata(self, event_id, event):
+        """Refresh scalar columns after a merge changes plate, times or scores."""
+        with self.connect() as db:
+            db.execute("UPDATE events SET metadata=? WHERE event_id=?",
+                       (json.dumps(self._metadata(event), ensure_ascii=False), event_id))
+
+    @staticmethod
+    def _row(event_id, recorded_at, metadata, images):
+        saved = json.loads(images)
+        return {"event_id": event_id, "recorded_at": recorded_at, **json.loads(metadata),
+                "images": saved, **saved.get("_recognition", {})}
+
+    def get(self, event_id):
+        with self.connect() as db:
+            found = db.execute("SELECT event_id, recorded_at, metadata, images FROM events WHERE event_id=?",
+                               (event_id,)).fetchone()
+        return self._row(*found) if found else None
+
     def recent(self, limit=200):
         with self.connect() as db:
             rows = db.execute("""
                 SELECT event_id, recorded_at, metadata, images FROM events
                 ORDER BY recorded_at DESC, event_id DESC LIMIT ?
             """, (limit,)).fetchall()
-        result = []
-        for event_id, recorded_at, metadata, images in rows:
-            saved = json.loads(images)
-            result.append({"event_id": event_id, "recorded_at": recorded_at, **json.loads(metadata),
-                           "images": saved, **saved.get("_recognition", {})})
-        return result
+        return [self._row(*row) for row in rows]

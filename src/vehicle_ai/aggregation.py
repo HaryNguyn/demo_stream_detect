@@ -1,6 +1,7 @@
 """Bounded multi-frame evidence and recognition aggregation."""
 from dataclasses import dataclass, field
 from .consensus import decide
+from .evidence import evidence_quality
 from .plate_format import plate_format_status
 
 MAX_PLATE_SAMPLES = 30
@@ -58,6 +59,12 @@ class Vehicle:
         self.rejections[reason] = self.rejections.get(reason, 0) + 1
         if detail:
             self.rejection_detail[reason] = detail
+
+    def display_plate(self):
+        """The confirmed plate once decided, otherwise the current leader."""
+        if self.confirmed_plate:
+            return self.confirmed_plate
+        return max(self.plates, key=self.plate_rank) if self.plates else ""
 
     def plate_rank(self, plate):
         scores = self.plates[plate]
@@ -138,7 +145,7 @@ class Vehicle:
 
     def row(self, camera, track_id, *, min_image_quality=None, min_detection=0.0, min_ocr=0.0,
             top_k=TOP_SAMPLES, keep_low_confidence=False):
-        plate = max(self.plates, key=self.plate_rank) if self.plates else ""
+        plate = self.display_plate()
         plate_format_status = (
             "standard" if "standard" in self.plate_format_votes.get(plate, [])
             else "unverified" if plate else ""
@@ -153,7 +160,7 @@ class Vehicle:
             def qualified(samples, is_plate=False):
                 candidates = [
                     item for item in samples
-                    if item.get("quality_score", 0) >= min_image_quality
+                    if evidence_quality(item) >= min_image_quality
                     and item.get("detection_score", 0) >= min_detection
                     and (not is_plate or (
                         item.get("recognized_plate") == plate

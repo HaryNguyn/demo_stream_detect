@@ -370,6 +370,41 @@ class ConfidenceEvaluationTests(unittest.TestCase):
             self.assertTrue(merged["classification_status"]["brand"]["confirmed"])
             self.assertEqual(merged["source_track_ids"], [1, 2])
 
+    def test_reassociated_track_id_adds_new_votes(self):
+        with TemporaryDirectory() as directory:
+            store = EventStoreStub()
+            recorder = EvidenceRecorder(store, directory, keep_low_confidence=True)
+
+            def row(raw_id):
+                item = event(.9, track=7)
+                item.update(confidence_status="low", source_track_ids=[7], raw_event_ids=[raw_id],
+                            vote_summaries={"plate": {"29A12345": {"score": .9, "count": 1,
+                                                                   "confidence_sum": .9}}})
+                return item
+
+            recorder.record(row("raw-a"))
+            recorder.record(row("raw-a"))  # replay: counted once
+            recorder.record(row("raw-b"))  # same ByteTrack ID after a timeout: new votes
+            merged = unique_results(store.recent())[0]
+            self.assertEqual(merged["vote_summaries"]["plate"]["29A12345"]["count"], 2)
+            self.assertEqual(merged["raw_event_ids"], ["raw-a", "raw-b"])
+
+    def test_sqlite_get_and_metadata_refresh(self):
+        with TemporaryDirectory() as directory:
+            from vehicle_ai.persistence.sqlite import SQLiteEventStore
+            store = SQLiteEventStore(Path(directory) / "events.sqlite3")
+            event_id = store.append({"Camera": "c", "Biển số": "29A12345", "Kết thúc (giây)": 1})["event_id"]
+            store.update_metadata(event_id, {"Camera": "c", "Biển số": "29A12345", "Kết thúc (giây)": 9})
+            self.assertEqual(store.get(event_id)["Kết thúc (giây)"], 9)
+            self.assertIsNone(store.get("missing"))
+
+    def test_displayed_plate_is_the_confirmed_plate(self):
+        vehicle = Vehicle(0)
+        vehicle.add_plate("29A12345", .9)
+        vehicle.confirmed_plate = "29A12345"
+        vehicle.plates["29A12346"] = [.9, .1]  # ties on score, wins on count
+        self.assertEqual(vehicle.row("c", 1)["Biển số"], "29A12345")
+
     def test_experiment_output_retains_confidence_group(self):
         row = {"Camera": "cam", "Track ID": 1, "Xuất hiện (giây)": 0, "Kết thúc (giây)": 1,
                "Loại xe": "car", "Hãng": "", "Điểm hãng": 0, "Biển số": "29A12345", "Điểm biển": .9,

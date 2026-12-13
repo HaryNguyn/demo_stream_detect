@@ -122,6 +122,7 @@ def recognize_vehicle(
     quality_options=None,
     skip_plate=False,
     plate_confidence=0.5,
+    logo_confidence=0.4,
 ):
     diagnostic = {"status": "Không có ảnh xe", "image": None, "text": "", "score": 0.0}
     previous = vehicle.plate_box
@@ -134,7 +135,7 @@ def recognize_vehicle(
     detected = add_vehicle_sample(vehicle, image, vehicle_conf, bbox_area, frame_area, frame_idx)
     diagnostic.update(status="Chưa bật model biển/OCR", image=image)
     if logo_model is not None and not vehicle.classification_status.get("brand", {}).get("confirmed"):
-        logo = best_box(logo_model, image, 0.4)
+        logo = best_box(logo_model, image, logo_confidence)
         if logo is not None:
             vehicle.add_brand(logo_model.names[int(logo.cls.item())], float(logo.conf.item()),
                               detected["quality_score"] if detected else 0.0)
@@ -301,7 +302,7 @@ def draw_anpr_preview(frame, result, tracks, roi=None, *, inference_fps=0.0):
         right, bottom = int(x1 + px2 * (x2 - x1)), int(y1 + py2 * (y2 - y1))
         if right <= left or bottom <= top:
             continue
-        text = max(vehicle.plates, key=vehicle.plate_rank) if vehicle.plates else "Dang doc"
+        text = vehicle.display_plate() or "Dang doc"
         color = (40, 130, 35) if vehicle.confirmed_plate else (30, 100, 155)
         if vehicle.plates and not vehicle.confirmed_plate:
             text += " [LOW]"
@@ -331,7 +332,7 @@ def draw_recognition(result, tracks, roi=None, *, frame=None):
         x1, y1, x2, y2 = map(int, box.xyxy[0].tolist())
         _crisp_box(image, (x1, y1, x2, y2), color, weight)
         vehicle = tracks.get(track_id)
-        plate = max(vehicle.plates, key=vehicle.plate_rank) if vehicle and vehicle.plates else ""
+        plate = vehicle.display_plate() if vehicle else ""
         plate_text = _ascii(plate or "OCR --")
         class_name = _ascii(result.names[int(box.cls.item())])
         brand = _ascii(vehicle.brand) if vehicle and vehicle.brand else ""

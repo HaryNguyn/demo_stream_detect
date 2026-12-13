@@ -4,7 +4,7 @@ from collections import Counter
 from hashlib import sha256
 import re
 
-from .evidence import IMAGE_FIELDS, save_event_images
+from .evidence import IMAGE_FIELDS, evidence_quality, save_event_images
 from .consensus import classification_decisions, decide, merge_votes
 from .config import PipelineConfig
 from .plate_format import plate_format_status as classify_plate_format
@@ -75,16 +75,21 @@ class EvidenceRecorder:
         new_ids = set(row.get("source_track_ids", [row.get("Track ID")])) - {None}
         reasons = dict(row.get("rejection_reasons") or {})
         details = dict(row.get("rejection_detail") or {})
-        same_track = bool(old_ids & new_ids)
+        # A replayed row must not count twice, but a track that ByteTrack
+        # re-associates after the session timed it out keeps its ID while
+        # carrying new votes. Raw event IDs tell the two apart.
+        old_raw = set((previous or {}).get("raw_event_ids", []))
+        new_raw = set(row.get("raw_event_ids", []))
+        replayed = new_raw <= old_raw if new_raw else bool(old_ids & new_ids)
         for name, count in ((previous or {}).get("rejection_reasons") or {}).items():
-            reasons[name] = max(reasons.get(name, 0), count) if same_track else reasons.get(name, 0) + count
+            reasons[name] = max(reasons.get(name, 0), count) if replayed else reasons.get(name, 0) + count
         for name, value in ((previous or {}).get("rejection_detail") or {}).items():
             details.setdefault(name, value)
         if previous and old_ids and new_ids and not (old_ids & new_ids):
             reasons["merged_duplicate"] = reasons.get("merged_duplicate", 0) + 1
             details["merged_duplicate"] = f"gộp vào {previous.get('event_id', '')}"
             self.stats["merged_duplicate"] += 1
-        if old_ids & new_ids:
+        if replayed:
             summaries = existing
         else:
             summaries = {name: merge_votes(existing.get(name, {}), incoming.get(name, {}))
@@ -136,7 +141,7 @@ class EvidenceRecorder:
             photos = [*row.get("Danh sách ảnh biển", []), *(previous or {}).get("images", {}).get("plate", [])]
             ready = any(
                 identity_key({"Biển số": sample.get("recognized_plate")})[1] == identity_key(row)[1]
-                and sample.get("quality_score", 0) >= self.min_quality
+                and evidence_quality(sample) >= self.min_quality
                 and sample.get("detection_score", 0) >= self.min_detection
                 and sample.get("ocr_score", 0) >= self.min_ocr for sample in photos
             )
@@ -174,7 +179,7 @@ class EvidenceRecorder:
                           if sample.get("encoding") == "base64" and sample.get("data")]
             qualified = [
                 sample for sample in candidates
-                if sample.get("quality_score", 0) >= self.min_quality
+                if evidence_quality(sample) >= self.min_quality
                 and sample.get("detection_score", 0) >= self.min_detection
                 and (kind != "plate" or (
                     identity_key({"Biển số": sample.get("recognized_plate")})[1] == identity_key(row)[1]
@@ -200,6 +205,8 @@ class EvidenceRecorder:
             event["Kết thúc (giây)"] = max(row.get("Kết thúc (giây)", 0), previous.get("Kết thúc (giây)", 0))
         _, _, saved = save_event_images(event, self.root, previous_images=(previous or {}).get("images"))
         self.store.update_images(event["event_id"], saved)
+        if previous is not None and hasattr(self.store, "update_metadata"):
+            self.store.update_metadata(event["event_id"], event)
         self.recorded[key] = {
             **{name: value for name, value in event.items()
                if name not in {*IMAGE_FIELDS.values(), "Ảnh xe", "Ảnh biển số", "event"}},

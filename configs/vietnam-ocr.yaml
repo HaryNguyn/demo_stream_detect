@@ -35,7 +35,8 @@ plate_lower_fraction: 1.0
 plate_reuse_padding: 0.3
 plate_full_scan_interval: 5
 ocr_top_k: 4
-ocr_threads: 4
+# auto: theo CPU dò được lúc khởi động (VDTC_OCR_THREADS để ép giá trị).
+ocr_threads: auto
 ocr_batch_size: 8
 min_image_quality: 0.5
 min_evidence_detection: 0.6

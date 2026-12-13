@@ -16,6 +16,8 @@ from .inference import add_vehicle_sample, apply_plate_read, crop, recognize_veh
 from .ocr import inspect_plates
 from .roi import center_in_roi, crop_detector_roi
 from .consensus import classification_decisions
+from .evidence import evidence_quality
+from .hardware import ensure_torch_threads
 
 
 class RecognitionSession:
@@ -33,7 +35,9 @@ class RecognitionSession:
         self.last_result = None
         self.finished_rejections = Counter()
         self.finished_rejection_detail = {}
-        self.roi_rejected = {}
+        self.roi_rejected = {}          # track_id -> rejections while outside ROI
+        self.roi_rejected_seen = {}     # track_id -> last timestamp, for pruning
+        self.roi_rejected_expired = 0   # tracks pruned from roi_rejected
         self.thresholds = {
             "detector_confidence": config.detector_confidence,
             "plate_confidence": config.plate_confidence,
@@ -76,7 +80,7 @@ class RecognitionSession:
                 counts["roi_rejected"] += occurrences
         self.diagnostics["rejections"] = dict(counts.most_common())
         self.diagnostics["rejection_detail"] = details
-        self.diagnostics["roi_rejected_tracks"] = len(self.roi_rejected)
+        self.diagnostics["roi_rejected_tracks"] = self.roi_rejected_expired + len(self.roi_rejected)
 
     def _finish(self, track_id, reason):
         vehicle = self.tracks.pop(track_id)
@@ -105,7 +109,7 @@ class RecognitionSession:
         best = max(vehicle.plates, key=vehicle.plate_rank)
         image_ready = any(
             sample.get("recognized_plate") == best
-            and sample.get("quality_score", 0) >= self.config.min_image_quality
+            and evidence_quality(sample) >= self.config.min_image_quality
             and sample.get("detection_score", 0) >= self.config.min_evidence_detection
             and sample.get("ocr_score", 0) >= self.config.min_evidence_ocr
             for sample in vehicle.plate_samples
@@ -126,6 +130,15 @@ class RecognitionSession:
             for track_id in list(self.tracks)
             if timestamp - self.seen_at[track_id] > self.config.track_timeout_seconds
         ]
+        # Tracks that never enter the ROI would otherwise accumulate forever on a live camera.
+        for track_id in [track_id for track_id, seen in self.roi_rejected_seen.items()
+                         if timestamp - seen > self.config.track_timeout_seconds]:
+            self.roi_rejected_seen.pop(track_id)
+            occurrences = self.roi_rejected.pop(track_id, 0)
+            if occurrences:
+                self.finished_rejections["roi_rejected"] += occurrences
+                self.roi_rejected_expired += 1
+        ensure_torch_threads()
         started = perf_counter()
         detector_frame, (offset_x, offset_y) = (
             crop_detector_roi(frame, self.config.roi, self.config.vehicle_roi_padding)
@@ -167,8 +180,10 @@ class RecognitionSession:
                         self.tracks[track_id].reject("roi_rejected")
                     else:
                         self.roi_rejected[track_id] = self.roi_rejected.get(track_id, 0) + 1
+                        self.roi_rejected_seen[track_id] = timestamp
                     continue
                 self.roi_rejected.pop(track_id, None)
+                self.roi_rejected_seen.pop(track_id, None)
                 if track_id not in self.tracks:
                     self.tracks[track_id] = Vehicle(timestamp, candidate_limit=self.config.evidence_top_k)
                 vehicle = self.tracks[track_id]
@@ -220,6 +235,7 @@ class RecognitionSession:
                     min_plate_sharpness=self.config.min_plate_sharpness,
                     plate_imgsz=self.config.plate_imgsz,
                     plate_confidence=self.config.plate_confidence,
+                    logo_confidence=self.config.logo_confidence,
                     plate_lower_fraction=self.config.plate_lower_fraction,
                     plate_reuse_padding=self.config.plate_reuse_padding,
                     plate_full_scan_interval=self.config.plate_full_scan_interval,
