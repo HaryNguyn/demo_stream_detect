@@ -21,6 +21,8 @@ from ..video.ip_camera import build_rtsp_url, mask_url, validate_stream_url, val
 from ..setting.settings import get_setting, image_root
 from ..setting.read_log import log_video_scan, logged_read, run_id
 from ..events.recorder import EvidenceRecorder, image_score, plates_only_rows, unique_results
+from ..video.timeline import TrackTimeline
+from .preview import PreviewEncoder
 
 
 log = logging.getLogger(__name__)
@@ -94,6 +96,8 @@ def create_app(store=None, *, bind_host=None):
         return app.send_static_file("openapi.yaml")
 
     app.config["MAX_CONTENT_LENGTH"] = 4 * 1024**3
+    # Revalidate static files on each load so a changed app.js/overlay.js is never stale.
+    app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0
     store = store if store is not None else create_event_store()
     lock = Lock()
     frame_changed = Condition(lock)
@@ -104,7 +108,8 @@ def create_app(store=None, *, bind_host=None):
     state = {"status": "idle", "frame": 0, "total": 0, "error": "", "camera": "", "revision": 0,
              "diagnostic": {}, "filter_stats": {}, "plates_only": True,
              "hidden_by_plates_only": 0, "video_path": None, "is_file_source": False}
-    preview = {"data": None}
+    preview = {"data": None, "tracks": None}
+    timeline = {"current": None}  # TrackTimeline of the latest file source, for /api/tracks
 
     def update(**values):
         with lock:
@@ -112,12 +117,11 @@ def create_app(store=None, *, bind_host=None):
 
     def run(sources, options, max_seconds, temporary):
         batch = run_id()
+        encoder = None
         update(_job_started=perf_counter())
         outcome = "error"
         error_message = ""
         try:
-            import cv2
-
             from ..video.capture import stream_source
             from ..setting.config import apply_speed_preset
             from ..video.pipeline import analyze_video
@@ -133,6 +137,7 @@ def create_app(store=None, *, bind_host=None):
             file_config = replace(config)
             if preset == "auto":
                 apply_speed_preset(file_config, tuning["file_preset"])
+                file_config.detector_imgsz = tuning["file_detector_imgsz"]
             file_config.detector_frame_stride = (tuning["file_stride"] if preset == "auto"
                                                  else {"fast": 4}.get(preset, 1))
             file_config.preview_fps = min(config.preview_fps, 4)
@@ -175,16 +180,24 @@ def create_app(store=None, *, bind_host=None):
                 config=config,
             )
 
+            def publish_preview(frame, total, data, width, height):
+                with frame_changed:
+                    preview["data"] = data
+                    state.update(frame=frame, total=total, revision=state["revision"] + 1)
+                    frame_changed.notify_all()
+
+            # Clean frames are encoded off the decode thread; the browser draws the boxes.
+            encoder = PreviewEncoder(publish_preview)
+
             def frame_ready(frame, total, image):
-                height, width = image.shape[:2]
-                if width > 960:
-                    image = cv2.resize(image, (960, round(height * 960 / width)))
-                ok, encoded = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 80])
-                if ok:
-                    with frame_changed:
-                        preview["data"] = encoded.tobytes()
-                        state.update(frame=frame, total=total, revision=state["revision"] + 1)
-                        frame_changed.notify_all()
+                encoder.submit(frame, total, image)
+
+            def tracks_ready(snapshot):
+                with lock:
+                    preview["tracks"] = snapshot
+                    current = timeline["current"]
+                if current is not None:
+                    current.add(snapshot)
 
             def event_ready(row):
                 recorder.record(row)
@@ -208,9 +221,15 @@ def create_app(store=None, *, bind_host=None):
                     break
                 source_started = perf_counter()
                 scan = not is_url and scan_files
+                source_timeline = None if is_url else TrackTimeline(roi=(file_config if scan else config).roi)
+                with lock:
+                    timeline["current"] = source_timeline
+                    preview["tracks"] = None
+                    state["timeline_revision"] = state.get("timeline_revision", 0) + 1
                 update(camera=camera, source_index=index, source_count=len(sources), frame=0, total=0,
-                       **({"video_path": str(source)} if not is_url and not scan else {}),
+                       **({"video_path": str(source)} if not is_url else {}),
                        diagnostic={}, is_file_source=not is_url, live_preview=not scan,
+                       roi=(file_config if scan else config).roi,
                        _scan_started=source_started if scan else None, _scan_finished=None)
                 if is_url:
                     _, source = stream_source(source, webpage=options.get("source_mode") == "webpage")
@@ -221,18 +240,22 @@ def create_app(store=None, *, bind_host=None):
                     analyze_video(
                         source, camera, config.vehicle_weights, logo, plate, recognizer,
                         config=file_config if scan else config, max_seconds=0 if is_file else max_seconds,
-                        on_frame=None if scan else frame_ready, on_event=event_ready, collect_results=False,
-                        on_progress=(lambda frame, total: update(frame=frame, total=total)) if scan else None,
+                        # A file is played by the browser itself (one player, seekable); only
+                        # camera streams need server frames.
+                        on_frame=frame_ready if is_url else None, on_event=event_ready, collect_results=False,
+                        on_progress=(lambda frame, total: update(frame=frame, total=total)) if is_file else None,
                         should_stop=stop_requested.is_set, on_diagnostic=diagnostic_ready,
                         on_stats=stats.update if is_file else None,
                         realtime=not scan, scan=scan,
                         recognized_only=not config.keep_low_confidence,
-                        overlay_style=options.get("overlay_style", "anpr"),
+                        overlay_style="none", on_tracks=tracks_ready,
                     )
                 except Exception as error:
                     error_type = type(error).__name__
                     raise
                 finally:
+                    if source_timeline is not None:
+                        source_timeline.finish()
                     if is_file:
                         source_finished = perf_counter()
                         elapsed = source_finished - source_started
@@ -260,6 +283,8 @@ def create_app(store=None, *, bind_host=None):
         except Exception as error:
             error_message = f"{type(error).__name__}: {error}"
         finally:
+            if encoder is not None:
+                encoder.close()  # publish the last frame before reporting the outcome
             with lock:
                 if outcome == "done" and stop_requested.is_set():
                     outcome = "stopped"
@@ -372,6 +397,8 @@ def create_app(store=None, *, bind_host=None):
         The client captures the current <video> frame via Canvas API and POSTs
         the raw JPEG bytes here.  We run YOLO predict() (no tracker state) and
         plate detection, then return an annotated JPEG for the overlay.
+        With ?format=boxes it returns JSON boxes instead (same shape as one
+        /api/tracks frame) for the browser to draw on its canvas.
 
         Returns 503 if no model has been loaded yet.
         Returns 429 if a previous analysis is still running.
@@ -405,6 +432,7 @@ def create_app(store=None, *, bind_host=None):
             recognizer = loaded_models.get("recognizer")  # ONNX/torch inference is thread-safe
             plate_count = 0
             reads = []
+            boxes, box_info = [], {}  # for ?format=boxes; ids are negative (no tracker)
 
             key = (cfg.vehicle_weights, plate_weights)
             if key not in frame_detector:
@@ -434,6 +462,11 @@ def create_app(store=None, *, bind_host=None):
                     cls_name = result.names.get(int(box.cls.item()), "?")
                     color = (60, 220, 100)
                     _cv2.rectangle(image, (x1, y1), (x2, y2), color, 2)
+                    cx1, cy1, cx2, cy2 = max(x1, 0), max(y1, 0), min(x2, fw), min(y2, fh)
+                    entry = [-(len(boxes) + 1), round(cx1 / fw, 4), round(cy1 / fh, 4),
+                             round(cx2 / fw, 4), round(cy2 / fh, 4)]
+                    boxes.append(entry)
+                    box_info[entry[0]] = {"plate": "", "confirmed": False, "brand": "", "type": cls_name}
 
                     # Plate detection inside each vehicle crop
                     if plate_model:
@@ -448,11 +481,14 @@ def create_app(store=None, *, bind_host=None):
                             if plate_result:
                                 (px1, py1, px2, py2), _ = plate_result
                                 plate_count += 1
+                                entry += [round((cx1 + px1) / fw, 4), round((cy1 + py1) / fh, 4),
+                                          round((cx1 + px2) / fw, 4), round((cy1 + py2) / fh, 4)]
                                 plate_crop = crop(vimg, plate_result[0])
                                 if recognizer is not None and plate_crop.size:
                                     text, score = read_plate(recognizer, plate_crop)
                                     if text:
                                         reads.append(f"{text} ({score:.0%})")
+                                        box_info[entry[0]]["plate"] = text
                                         _cv2.putText(image, text, (max(x1, 0) + int(px1), max(15, max(y1, 0) + int(py1) - 4)),
                                                      _cv2.FONT_HERSHEY_DUPLEX, .7, (0, 220, 255), 2)
                                 _cv2.rectangle(
@@ -469,15 +505,20 @@ def create_app(store=None, *, bind_host=None):
         finally:
             frame_lock.release()
 
+        status = ("read" if reads else "detector-off" if plate_model is None
+                  else "no-plate" if not plate_count else "ocr-off" if recognizer is None else "unread")
+        if request.args.get("format") == "boxes":
+            resp = jsonify(boxes=boxes, tracks={str(key): value for key, value in box_info.items()},
+                           reads=reads, status=status, roi=cfg.roi)
+            resp.headers["Cache-Control"] = "no-store"
+            return resp
         ok, encoded = _cv2.imencode(".jpg", image, [_cv2.IMWRITE_JPEG_QUALITY, 85])
         if not ok:
             abort(500)
         resp = Response(encoded.tobytes(), mimetype="image/jpeg")
         resp.headers["Cache-Control"] = "no-store"
         resp.headers["X-Plate-Reads"] = ", ".join(reads)
-        resp.headers["X-Plate-Status"] = ("read" if reads else "detector-off" if plate_model is None
-                                          else "no-plate" if not plate_count else "ocr-off"
-                                          if recognizer is None else "unread")
+        resp.headers["X-Plate-Status"] = status
         return resp
 
     @app.get("/api/events")
@@ -574,6 +615,50 @@ def create_app(store=None, *, bind_host=None):
                        + str(len(data)).encode() + b"\r\n\r\n" + data + b"\r\n")
         return Response(chunks(), mimetype="multipart/x-mixed-replace; boundary=frame",
                         headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/live")
+    def live_stream():
+        """Clean JPEG frames, each with the newest boxes in an X-Tracks header.
+
+        The browser reads this with fetch(), shows each frame on a canvas and
+        draws the boxes itself, so frames and boxes stay in one ordered stream.
+        """
+        def chunks():
+            last_revision = -1
+            while True:
+                with frame_changed:
+                    frame_changed.wait_for(
+                        lambda: state["revision"] != last_revision and preview["data"] is not None,
+                        timeout=1,
+                    )
+                    data, tracks = preview["data"], preview["tracks"]
+                    current, frame = state["revision"], state["frame"]
+                    if data is None or current == last_revision:
+                        if state["status"] not in {"running", "stopping"}:
+                            return
+                        continue
+                    last_revision = current
+                # ensure_ascii keeps Vietnamese labels valid in an HTTP header.
+                header = json.dumps(tracks or {}, ensure_ascii=True, separators=(",", ":"))
+                # on_frame counts frames from 1; track snapshots use 0-based frame indexes.
+                yield (b"--frame\r\nContent-Type: image/jpeg\r\nX-Frame: " + str(max(frame - 1, 0)).encode()
+                       + b"\r\nX-Tracks: " + header.encode("ascii")
+                       + b"\r\nContent-Length: " + str(len(data)).encode() + b"\r\n\r\n" + data + b"\r\n")
+        return Response(chunks(), mimetype="multipart/x-mixed-replace; boundary=frame",
+                        headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/tracks")
+    def tracks_timeline():
+        """Boxes of every analyzed frame of the latest file source, for playback overlays."""
+        with lock:
+            current, revision = timeline["current"], state.get("timeline_revision", 0)
+        if current is None:
+            return jsonify(error="Chưa có dữ liệu box cho video."), 404
+        try:
+            since = int(request.args.get("since", -1))
+        except ValueError:
+            return jsonify(error="since phải là số nguyên."), 400
+        return jsonify(revision=revision, **current.to_dict(since))
 
     @app.get("/api/events/<event_id>/images/<kind>")
     def image(event_id, kind):
@@ -677,6 +762,8 @@ def create_app(store=None, *, bind_host=None):
             state["live_preview"] = not uploads or options.get("file_mode") == "realtime"
             state["_temporary"] = None
             preview["data"] = None
+            preview["tracks"] = None
+            timeline["current"] = None
         if old_temporary is not None:
             try:
                 old_temporary.cleanup()

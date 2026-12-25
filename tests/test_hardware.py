@@ -115,7 +115,7 @@ class HardwareProfileTests(unittest.TestCase):
         self.assertIn("6 nhân vật lý / 12 luồng | tập lệnh AVX2 | RAM 7.9 GB", output)
         self.assertIn("Chọn tier=medium (benchmark): detector 68.1 ms/frame", output)
         self.assertIn("torch=5 luồng, OCR=5 luồng, luồng camera tối đa 1920x1080", output)
-        self.assertIn("camera detector 416px, biển 320px, 1 xe/frame, mẫu 0.8s; file stride 3 (fast)", output)
+        self.assertIn("camera detector 640px, biển 320px, 1 xe/frame, mẫu 0.4s; file stride 3 (fast)", output)
         self.assertEqual(hardware.stream_limit(), (1920, 1080))
 
     def test_profile_job_warns_on_downgrade_and_logs_skipped_benchmark(self):

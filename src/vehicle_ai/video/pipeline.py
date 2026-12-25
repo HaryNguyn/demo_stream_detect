@@ -14,13 +14,19 @@ from ..recognition.overlay import draw_anpr_preview, draw_recognition
 from .session import RecognitionSession
 from .playback import PlaybackProgress, realtime_frames, scan_frames
 from ..core.roi import draw_roi
+from .timeline import frame_snapshot
 
 
 def analyze_video(path, camera, vehicle_weights, logo_model=None, plate_model=None,
                   recognizer=None, on_frame=None, on_event=None, max_seconds=0,
                   collect_results=True, on_diagnostic=None, *, config=None, source_id=None, on_stats=None,
                   should_stop=None, realtime=False, scan=False, recognized_only=False, overlay_style="vehicle",
-                  on_progress=None):
+                  on_progress=None, on_tracks=None):
+    """Run recognition over one source.
+
+    overlay_style "none" passes clean frames to on_frame; the caller draws boxes
+    from on_tracks(snapshot), which receives the boxes of every analyzed frame.
+    """
     if not math.isfinite(max_seconds) or max_seconds < 0:
         raise ValueError("max_seconds phải không âm và hữu hạn.")
     config = config or PipelineConfig(vehicle_weights=vehicle_weights)
@@ -30,6 +36,8 @@ def analyze_video(path, camera, vehicle_weights, logo_model=None, plate_model=No
     session = RecognitionSession(
         detector, config, camera, source_id=source_id,
         logo_model=logo_model, plate_model=plate_model, recognizer=recognizer,
+        # Live playback: plate recognition runs beside tracking so boxes keep up.
+        async_recognition=realtime,
     )
     completed = []
     pipeline_diagnostics = {"hidden_by_recognized_only": 0}
@@ -51,6 +59,15 @@ def analyze_video(path, camera, vehicle_weights, logo_model=None, plate_model=No
         info.update(pipeline_diagnostics)
         on_diagnostic(info)
 
+    plate_anchors = {}  # keeps each plate on its vehicle between plate detections
+    track_infos = {}    # last plate/brand/type per track while recognition holds the lock
+
+    def emit_tracks(frame_index, timestamp, frame):
+        if on_tracks:
+            on_tracks(frame_snapshot(frame_index, timestamp, session.last_result, session.tracks,
+                                     frame.shape, config.roi, plate_anchors,
+                                     lock=session.lock if realtime else None, info_cache=track_infos))
+
     capture = open_capture(path)
     last_frame = None
     try:
@@ -71,12 +88,17 @@ def analyze_video(path, camera, vehicle_weights, logo_model=None, plate_model=No
             # should not be dropped when the display target is also 30 Hz.
             preview_step = max(1.0, fps / config.preview_fps)
             next_preview_frame = 1.0
+            session.warm_up(capture.get(cv2.CAP_PROP_FRAME_WIDTH) or 640,
+                            capture.get(cv2.CAP_PROP_FRAME_HEIGHT) or 480)
 
             def preview_frame(number, frame_total, frame):
                 nonlocal next_preview_frame
                 if not on_frame or number < next_preview_frame:
                     return
                 next_preview_frame += (1 + math.floor((number - next_preview_frame) / preview_step)) * preview_step
+                if overlay_style == "none":
+                    on_frame(number, frame_total, frame)  # boxes are drawn by the browser
+                    return
                 with overlay_lock:
                     snapshot = overlay
                 if overlay_style == "anpr":
@@ -99,12 +121,25 @@ def analyze_video(path, camera, vehicle_weights, logo_model=None, plate_model=No
                     publish(session.feed(frame, frame_index / fps))
                     analyzed_frames += 1
                     inference_fps = 1 / max(perf_counter() - started, 1e-6)
-                    # Preview reads an independent snapshot while OCR updates live tracks.
-                    tracks = {}
-                    for track_id, vehicle in session.tracks.items():
-                        frozen = copy(vehicle)
-                        frozen.plates = {text: list(scores) for text, scores in vehicle.plates.items()}
-                        tracks[track_id] = frozen
+                    emit_tracks(frame_index, frame_index / fps, frame)
+                    if on_progress:
+                        on_progress(progress.frames_read, total)
+                    if overlay_style == "none":
+                        if on_diagnostic:
+                            emit_diagnostics()
+                        continue
+                    # Preview reads an independent snapshot while OCR updates live tracks;
+                    # if recognition holds the session lock, keep the previous track copies.
+                    tracks = overlay[1] if overlay else {}
+                    if session.lock.acquire(blocking=False):
+                        try:
+                            tracks = {}
+                            for track_id, vehicle in session.tracks.items():
+                                frozen = copy(vehicle)
+                                frozen.plates = {text: list(scores) for text, scores in vehicle.plates.items()}
+                                tracks[track_id] = frozen
+                        finally:
+                            session.lock.release()
                     with overlay_lock:
                         overlay = (session.last_result.cpu(), tracks, inference_fps)
                     if on_diagnostic:
@@ -127,6 +162,7 @@ def analyze_video(path, camera, vehicle_weights, logo_model=None, plate_model=No
                         last_frame = frame
                         publish(session.feed(frame, frame_index / fps))
                         analyzed_frames += 1
+                        emit_tracks(frame_index, frame_index / fps, frame)
                         if monotonic() >= next_preview:
                             next_preview = monotonic() + 1.0 / config.preview_fps
                             if on_progress:
@@ -150,6 +186,7 @@ def analyze_video(path, camera, vehicle_weights, logo_model=None, plate_model=No
                     if index % config.detector_frame_stride == 0:
                         publish(session.feed(frame, index / fps))
                         analyzed_frames += 1
+                        emit_tracks(index, index / fps, frame)
                     if on_frame and index % 10 == 0:
                         on_frame(index + 1, total, draw_recognition(session.last_result, session.tracks, config.roi))
                     if on_diagnostic and index % 10 == 0:

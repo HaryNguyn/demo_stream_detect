@@ -2,6 +2,8 @@
 
 import json
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
@@ -17,7 +19,7 @@ from vehicle_ai.recognition.inference import locate_plate, recognize_vehicle
 from vehicle_ai.recognition.overlay import draw_anpr_preview, draw_recognition
 from vehicle_ai.recognition.ocr import VietnamesePlateRecognizer, inspect_predictions
 from vehicle_ai.core.roi import center_in_roi, validate_roi
-from vehicle_ai.video.session import RecognitionSession
+from vehicle_ai.video.session import RecognitionSession, wider_crop
 from vehicle_ai.persistence.experiment import ExperimentWriter
 
 
@@ -64,6 +66,121 @@ class SessionTests(unittest.TestCase):
             session.feed(frame, float("nan"))
         self.assertEqual(len(session.finalize()), 1)
         self.assertEqual(session.finalize(), [])
+
+
+class AsyncRecognitionTests(unittest.TestCase):
+    """Realtime sessions recognize plates on a worker so tracking never waits for OCR."""
+
+    def make_session(self, recognize):
+        frame = np.full((80, 120, 3), 127, np.uint8)
+        found = Results(frame, path="", names={0: "car"}, boxes=torch.tensor([[5, 5, 100, 70, 1, 0.9, 0]]))
+        detector = MagicMock()
+        detector.track.side_effect = lambda *args, **kwargs: [found]
+        config = PipelineConfig(vehicle_weights="unused", vehicle_classes={0: "car"}, min_vehicle_width=0,
+                                sample_interval_seconds=0.01)
+        session = RecognitionSession(detector, config, "cam", async_recognition=True)
+        session._recognize = recognize
+        return session, frame, found
+
+    def test_feed_returns_while_plates_are_recognized_and_finalize_waits(self):
+        started, release, done, vehicles = threading.Event(), threading.Event(), [], []
+
+        def slow_recognize(selected, frame_shape, frame_idx, timestamp):
+            started.set()
+            release.wait(5)
+            vehicles.append(selected[0][5])
+            selected[0][5].add_plate("30A12345", 0.95)
+            done.append(frame_idx)
+            return 500.0, 10.0
+
+        session, frame, found = self.make_session(slow_recognize)
+        session.feed(frame, 0.0)
+        self.assertTrue(started.wait(5))
+        tick = time.perf_counter()
+        for index in range(1, 4):  # the worker holds the lock: bookkeeping is skipped
+            self.assertEqual(session.feed(frame, index * 0.1), [])
+        self.assertLess(time.perf_counter() - tick, 1.0)
+        self.assertIs(session.last_result, found)
+        self.assertEqual(session.frame_idx, 4)
+        release.set()
+        rows = session.finalize()
+        self.assertEqual(done, [0])  # one job; frames that arrived meanwhile did not queue more
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(list(vehicles[0].plates), ["30A12345"])  # read finished before the rows
+        self.assertFalse(session._worker.is_alive())
+
+    def test_worker_error_is_raised_by_the_next_call(self):
+        def broken(*args):
+            raise ValueError("OCR hỏng")
+
+        session, frame, _ = self.make_session(broken)
+        session.feed(frame, 0.0)
+        session.wait_recognition()
+        with self.assertRaises(ValueError):
+            session.feed(frame, 0.1)
+
+
+class ClippedPlateTests(unittest.TestCase):
+    """A plate cut by the vehicle box (only one line of a two-line plate) is not read."""
+
+    def recognize(self, plate_box):
+        image = np.random.default_rng(1).integers(0, 255, (120, 200, 3), dtype=np.uint8)
+        plate_model = Mock()
+        plate_model.predict.return_value = [Results(image, path="", names={0: "plate"},
+                                                    boxes=torch.tensor([[*plate_box, .9, 0]]))]
+        vehicle, pending = Vehicle(0.0), []
+        diagnostic = recognize_vehicle(vehicle, image, None, plate_model, Mock(), pending_ocr=pending)
+        return vehicle, pending, diagnostic
+
+    def test_plate_touching_the_vehicle_crop_edge_is_kept_but_not_read(self):
+        vehicle, pending, diagnostic = self.recognize([60, 0, 132, 24])
+        self.assertEqual(pending, [])
+        self.assertEqual(vehicle.rejections.get("plate_clipped"), 1)
+        self.assertIn("mép", diagnostic["status"])
+        self.assertTrue(vehicle.plate_samples, "the cut plate stays as evidence")
+
+    def test_plate_inside_the_vehicle_crop_is_read(self):
+        vehicle, pending, _ = self.recognize([60, 10, 132, 34])
+        self.assertEqual(len(pending), 1)
+        self.assertNotIn("plate_clipped", vehicle.rejections)
+
+    def widened(self, wide_plate):
+        """Vehicle crop at (20, 40) inside a wider crop; its plate is cut at the crop top."""
+        rng = np.random.default_rng(2)
+        wide = rng.integers(0, 255, (200, 240, 3), dtype=np.uint8)
+        image = wide[40:160, 20:220]
+        plate_model = Mock()
+
+        def predict(source, **kwargs):
+            row = [60, 0, 132, 24, .9, 0] if source.shape[:2] == image.shape[:2] else [*wide_plate, .8, 0]
+            return [Results(source, path="", names={0: "plate"}, boxes=torch.tensor([row]))]
+
+        plate_model.predict.side_effect = predict
+        vehicle, pending = Vehicle(0.0), []
+        diagnostic = recognize_vehicle(vehicle, image, None, plate_model, Mock(), pending_ocr=pending,
+                                       wider=(wide, (20, 40)))
+        return vehicle, pending, diagnostic
+
+    def test_cut_plate_is_searched_again_in_a_wider_crop(self):
+        # The whole two-line plate in wide pixels; the cut box (80-152, 40-64) is its lower part.
+        vehicle, pending, diagnostic = self.widened([78, 10, 154, 64])
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(pending[0][1].shape[:2], (54, 76), "the whole plate is read")
+        self.assertTrue(diagnostic.get("plate_widened"))
+        self.assertNotIn("plate_clipped", vehicle.rejections)
+
+    def test_wider_search_ignores_another_vehicles_plate(self):
+        vehicle, pending, _ = self.widened([170, 170, 230, 190])
+        self.assertEqual(pending, [])
+        self.assertEqual(vehicle.rejections.get("plate_clipped"), 1)
+
+    def test_wider_crop_pads_inside_the_frame(self):
+        frame = np.zeros((100, 200, 3), np.uint8)
+        wide, offset = wider_crop(frame, [50, 20, 150, 80])
+        self.assertEqual(wide.shape[:2], (96, 120))  # rows 20-18=2 .. 80+18=98, columns 40 .. 160
+        self.assertEqual(offset, (10, 18))
+        wide, offset = wider_crop(frame, [0, 0, 100, 100])
+        self.assertEqual((wide.shape[:2], offset), ((100, 110), (0, 0)))
 
 
 class ROITests(unittest.TestCase):

@@ -11,13 +11,11 @@ let eventsSignature = "", revision = -1;
 let submitting = false;
 let playbackRequested = false;
 let playbackSource = "";
-let livePosition = null;
-$("#return-live").onclick = () => {
-  playbackRequested = false;
-  switchToVideoPlayer(false);
-  revision = -1;
-  $("#return-live").hidden = true;
-};
+let livePosition = null;  // where a realtime file analysis is, as a fraction of the file
+let autoplayRequested = false;  // start the player once for a realtime file analysis
+// The player starts this far behind the newest analyzed frame, so boxes are already
+// there while it plays even when the analysis stalls for a moment (like a live buffer).
+const LIVE_BUFFER_SECONDS = 2;
 $("#open-playback").onclick = () => {
   playbackRequested = true;
   $("#screen-wrap").hidden = false;
@@ -25,6 +23,12 @@ $("#open-playback").onclick = () => {
   switchToVideoPlayer(true);
 };
 let videoDuration = 0;   // seconds, set when <video> metadata loads
+// Boxes are drawn in the browser (overlay.js): live frames on a canvas, playback from the timeline.
+let latestRoi = null;
+const overlayStyle = () => sourceForm.elements.overlay_style.value;
+const live = new Overlay.LivePlayer($("#frame"), overlayStyle, () => latestRoi);
+const playbackOverlay = new Overlay.PlaybackOverlay($("#playback"), $("#playback-overlay"), overlayStyle);
+sourceForm.elements.overlay_style.addEventListener("change", () => playbackOverlay.redraw());
 let seekbarEvents = [];  // cached frame-events for seekbar
 $("#mode").onchange = () => {
   const yaml = $("#mode").value === "yaml";
@@ -41,6 +45,33 @@ function formatElapsed(seconds) {
 }
 
 // ── Video player + Interactive detection ────────────────────────────────────
+// While an analysis is still adding boxes, fetch them often so the player stays close behind it.
+setInterval(() => {
+  if (!$('#playback').hidden && !playbackOverlay.complete) playbackOverlay.refresh().catch(() => {});
+  followAnalysis();
+}, 250);
+
+/**
+ * Keep a playing realtime file just behind its analysis. A busy CPU can make the
+ * analysis run a little slower than the video; at 1x the player would pass it and
+ * show frames that have no boxes yet. Near the newest analyzed frame it slows down
+ * until boxes arrive. A player sought far ahead on purpose is left alone (frames
+ * there are analyzed on demand), and the speed returns to 1x once the analysis ends.
+ */
+let followingRate = false;
+function followAnalysis() {
+  const video = $('#playback');
+  const active = !video.hidden && !video.paused && !playbackOverlay.complete && playbackOverlay.timeline.size;
+  let rate = 1;
+  if (active) {
+    const gap = playbackOverlay.timeline.times.at(-1) - video.currentTime;  // > 0: analysis is ahead
+    if (gap > -3) rate = gap < 0.2 ? 0.5 : gap < 1 ? 0.85 : 1;
+  }
+  if (rate !== 1 || followingRate) {
+    if (video.playbackRate !== rate) video.playbackRate = rate;
+    followingRate = rate !== 1;
+  }
+}
 let _detectTimer  = null;
 let detectBusy = false, detectPending = false, detectVersion = 0;
 let _videoDetach  = [];      // teardown fns for current video listeners
@@ -58,73 +89,114 @@ function seekToVehicle(seconds) {
 }
 
 /**
- * Capture the current video frame via Canvas, POST to /api/analyze-frame,
- * and display the returned annotated JPEG as an overlay.
+ * Capture the current video frame via Canvas, POST it to /api/analyze-frame
+ * and store the returned boxes in the playback overlay, which draws them on
+ * its canvas whether the video is paused or playing.
+ * Returns false when the server is busy or not ready. The frame is scaled to
+ * maxWidth: encoding a full 1080p+ frame in the browser costs far more than
+ * the server's analysis, while 960-1280 px still reads plates.
  */
-async function captureAndAnalyze() {
-  const video   = $('#playback');
-  const overlay = $('#detect-overlay');
-  const badge   = $('#detect-status');
-  if (!video || video.hidden || !video.paused || video.seeking || video.readyState < 2) return;
-  if (detectBusy) { detectPending = true; return; }
-  detectBusy = true;
+async function analyzeCurrentFrame(showBadge, maxWidth) {
+  const video = $('#playback');
+  const badge = $('#detect-status');
+  if (!video || video.hidden || video.seeking || video.readyState < 2) return false;
   const version = detectVersion;
-
-  badge.hidden = false;
-  badge.textContent = '\uD83D\uDD0D Đang detect\u2026';
-
-  try {
-    const canvas = $('#capture-canvas');
-    canvas.width  = video.videoWidth  || 960;
-    canvas.height = video.videoHeight || 540;
-    canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
-
-    const blob = await new Promise(res => canvas.toBlob(res, 'image/jpeg', 0.9));
-    if (version !== detectVersion) return;
-    if (!blob) { badge.hidden = true; return; }
-
-    const resp = await fetch('/api/analyze-frame', {
-      method: 'POST',
-      headers: {'Content-Type': 'image/jpeg'},
-      body: blob,
-    });
-
-    if (version !== detectVersion) return;
-    if (resp.status === 429) {
-      badge.textContent = 'Đang chờ lượt nhận diện…';
-      scheduleDetect(700);
-      return;
-    }
-    if (resp.status === 503) {
-      badge.textContent = 'Đang chờ model nhận diện…';
-      scheduleDetect(1000);
-      return;
-    }
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-
-    const imgBlob = await resp.blob();
-    if (version !== detectVersion || !video.paused || video.seeking) return;
-    const url = URL.createObjectURL(imgBlob);
-    const oldSrc = overlay.src;
-    overlay.src = url;
-    overlay.hidden = false;
-    // Restart CSS animation
-    overlay.classList.remove('detect-overlay');
-    void overlay.offsetWidth;
-    overlay.classList.add('detect-overlay');
-    if (oldSrc && oldSrc.startsWith('blob:')) URL.revokeObjectURL(oldSrc);
-    const reads = resp.headers.get('X-Plate-Reads');
-    badge.textContent = reads ? `Biển số: ${reads}` : ({
+  const time = video.currentTime;
+  const canvas = $('#capture-canvas');
+  const scale = Math.min(1, maxWidth / (video.videoWidth || maxWidth));
+  canvas.width  = Math.round((video.videoWidth  || 960) * scale);
+  canvas.height = Math.round((video.videoHeight || 540) * scale);
+  canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+  const blob = await new Promise(res => canvas.toBlob(res, 'image/jpeg', 0.85));
+  if (!blob || version !== detectVersion) return false;
+  const resp = await fetch('/api/analyze-frame?format=boxes', {
+    method: 'POST', headers: {'Content-Type': 'image/jpeg'}, body: blob,
+  });
+  if (resp.status === 429 || resp.status === 503) {
+    if (showBadge) badge.textContent = resp.status === 429 ? 'Đang chờ lượt nhận diện…' : 'Đang chờ model nhận diện…';
+    return false;
+  }
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  const data = await resp.json();
+  if (version !== detectVersion) return true;
+  playbackOverlay.addLocal(time, data.boxes, data.tracks, data.roi);
+  if (showBadge) {
+    badge.textContent = data.reads.length ? `Biển số: ${data.reads.join(', ')}` : ({
       'no-plate': 'Không thấy biển số trong khung hình',
       'detector-off': 'Chưa bật model phát hiện biển số',
       'ocr-off': 'Đã thấy biển số nhưng chưa bật OCR',
       unread: 'Đã thấy biển số nhưng chưa đọc đủ rõ',
-    }[resp.headers.get('X-Plate-Status')] || 'Đã phân tích khung hình');
+    }[data.status] || 'Đã phân tích khung hình');
+  }
+  return true;
+}
+
+/**
+ * True just ahead of a running analysis: its boxes arrive within a moment
+ * (drawn ahead from the last ones until then), so asking the server to
+ * analyze the same frames again would only compete with it.
+ */
+function awaitingAnalysis(t) {
+  if (playbackOverlay.complete) return false;
+  const end = playbackOverlay.timeline.size ? playbackOverlay.timeline.times.at(-1) : 0;
+  return t >= end - 0.2 && t <= end + 3;
+}
+
+/**
+ * While the server still analyzes this file, a playing player asks for boxes
+ * only past that analysis (sought ahead). Each on-demand request runs the
+ * models on the same CPU, so requests for small gaps behind it made the
+ * analysis drop more frames, which left more gaps (measured: 176-285 of 902
+ * frames analyzed instead of ~630). Gaps behind it are filled once it ends.
+ */
+function analysisWillCover(t) {
+  if (playbackOverlay.complete) return false;
+  const end = playbackOverlay.timeline.size ? playbackOverlay.timeline.times.at(-1) : 0;
+  return t <= end + 3;
+}
+
+/** Paused on a frame the background analysis never reached: analyze it once. */
+async function captureAndAnalyze() {
+  const video = $('#playback'), badge = $('#detect-status');
+  if (!video || video.hidden || !video.paused || video.seeking) return;
+  if (playbackOverlay.hasBoxes(video.currentTime)) return;
+  if (awaitingAnalysis(video.currentTime)) { scheduleDetect(500); return; }
+  if (detectBusy) { detectPending = true; return; }
+  detectBusy = true;
+  badge.hidden = false;
+  badge.textContent = '\uD83D\uDD0D Đang detect\u2026';
+  try {
+    if (!await analyzeCurrentFrame(true, 1280)) scheduleDetect(700);
   } catch (err) {
-    if (version === detectVersion) badge.textContent = `Không phân tích được khung hình: ${err.message}`;
+    badge.textContent = `Không phân tích được khung hình: ${err.message}`;
   } finally {
     detectBusy = false;
     if (detectPending) { detectPending = false; scheduleDetect(0); }
+  }
+}
+
+/**
+ * While the video plays through parts without recorded boxes, keep analyzing
+ * the current frame so boxes stay on screen; results are kept for seeking back.
+ */
+let playDetectRunning = false;
+async function detectWhilePlaying() {
+  if (playDetectRunning) return;
+  playDetectRunning = true;
+  const video = $('#playback');
+  try {
+    while (!video.hidden && !video.paused && !video.ended) {
+      if (playbackOverlay.covers(video.currentTime) || analysisWillCover(video.currentTime) || detectBusy) {
+        await new Promise(r => setTimeout(r, 200));
+        continue;
+      }
+      detectBusy = true;
+      let ok = false;
+      try { ok = await analyzeCurrentFrame(false, 960); } catch (_) { ok = false; } finally { detectBusy = false; }
+      if (!ok) await new Promise(r => setTimeout(r, 150));
+    }
+  } finally {
+    playDetectRunning = false;
   }
 }
 
@@ -139,32 +211,33 @@ function attachVideoDetection(video) {
   _videoDetach.forEach(fn => fn());
   _videoDetach = [];
 
-  const onSeeked = () => {
-    video.pause();
-    scheduleDetect(200);
+  // Boxes come from the recorded timeline; frames it does not cover are
+  // analyzed on demand, on pause and continuously while playing.
+  const onPause = () => {
+    if (playbackOverlay.hasBoxes(video.currentTime)) { $('#detect-status').hidden = true; return; }
+    scheduleDetect(150);
   };
-  const onPause  = () => scheduleDetect(200);
-  const onPlay   = () => {
+  const onSeeked = () => (video.paused ? onPause() : detectWhilePlaying());
+  const onPlay = () => {
     clearTimeout(_detectTimer);
-    detectVersion++;
     detectPending = false;
-    // Hide overlay while user is watching the video
-    if ($('#detect-overlay')) $('#detect-overlay').hidden = true;
-    if ($('#detect-status'))  $('#detect-status').hidden  = true;
+    $('#detect-status').hidden = true;
+    detectWhilePlaying();
   };
+  const onSeeking = () => { detectVersion++; };  // results for the old position are dropped
 
   video.addEventListener('seeked', onSeeked);
   video.addEventListener('pause',  onPause);
   video.addEventListener('loadeddata', onPause);
   video.addEventListener('play',   onPlay);
-  video.addEventListener('seeking', onPlay);
+  video.addEventListener('seeking', onSeeking);
 
   _videoDetach = [
     () => video.removeEventListener('seeked', onSeeked),
     () => video.removeEventListener('pause',  onPause),
     () => video.removeEventListener('loadeddata', onPause),
     () => video.removeEventListener('play',   onPlay),
-    () => video.removeEventListener('seeking', onPlay),
+    () => video.removeEventListener('seeking', onSeeking),
   ];
 }
 
@@ -205,16 +278,25 @@ function switchToVideoPlayer(hasVideo) {
       video.onloadedmetadata = () => {
         videoDuration = video.duration;
         renderSeekbar(seekbarEvents, videoDuration);
-        if (livePosition !== null && Number.isFinite(videoDuration)) {
-          video.currentTime = Math.min(videoDuration, Math.max(0, livePosition * videoDuration));
+        if (autoplayRequested) {
+          // Join a realtime analysis where it is and play on; muted so autoplay is allowed.
+          autoplayRequested = false;
+          const analyzed = playbackOverlay.timeline.size ? playbackOverlay.timeline.times.at(-1)
+            : livePosition !== null && Number.isFinite(videoDuration) ? livePosition * videoDuration : 0;
+          video.currentTime = Math.min(videoDuration || 0, Math.max(0, analyzed - LIVE_BUFFER_SECONDS));
+          video.muted = true;
+          video.play().catch(() => {});
         }
       };
       $('#playback-src').src = '/api/video?t=' + Date.now();
       video.load();
       video.setAttribute('data-loaded', '1');
       attachVideoDetection(video);  // wire interactive detect
+      playbackOverlay.refresh();
     }
+    live.stop();
     img.hidden = true; video.hidden = false;
+    $('#playback-overlay').hidden = false;
     $('#empty').hidden = true;
   } else {
     if (video.hasAttribute('data-loaded')) {
@@ -229,6 +311,8 @@ function switchToVideoPlayer(hasVideo) {
       video.removeAttribute('data-loaded');
     }
     video.hidden = true;
+    $('#playback-overlay').hidden = true;
+    playbackOverlay.clear();
     if ($('#detect-overlay')) $('#detect-overlay').hidden = true;
     if ($('#detect-status'))  $('#detect-status').hidden  = true;
   }
@@ -240,7 +324,7 @@ const rejectionLabels = {
   no_plate_detected: "không thấy biển", plate_model_disabled: "chưa bật model biển",
   ocr_disabled: "chưa bật OCR", empty_vehicle_crop: "ảnh xe rỗng",
   empty_plate_crop: "vùng biển rỗng", plate_too_small: "biển quá nhỏ",
-  plate_too_blurry: "biển mờ", plate_bad_aspect: "tỷ lệ khung biển không phù hợp",
+  plate_too_blurry: "biển mờ", plate_clipped: "biển bị cắt ở mép ảnh xe", plate_bad_aspect: "tỷ lệ khung biển không phù hợp",
   ocr_budget_skipped: "bỏ qua do ngân sách OCR",
   ocr_rejected: "OCR không chấp nhận", quality_below_threshold: "ảnh dưới ngưỡng",
   plate_not_confirmed: "chưa đủ phiếu biển", no_plate_read: "không có lần đọc biển",
@@ -444,21 +528,25 @@ async function refresh() {
     const isDone   = ['done', 'stopped'].includes(status.status);
     const liveFile = status.live_preview && status.is_file_source && status.status === "running";
     livePosition = liveFile && status.total > 0 ? status.frame / status.total : null;
+    latestRoi = status.roi || null;
     if (playbackSource !== status.camera) {
       switchToVideoPlayer(false);
+      playbackOverlay.reset();
       playbackRequested = false;
       playbackSource = status.camera;
     }
     const canReplay = !submitting && (isDone || liveFile) && status.has_video && status.is_file_source;
     if (!canReplay) playbackRequested = false;
+    // A realtime file plays in one player that can be paused and sought while it is analyzed.
+    if (canReplay && liveFile && !playbackRequested) playbackRequested = autoplayRequested = true;
     const hasVideo = canReplay && playbackRequested;
     $("#open-playback").hidden = !canReplay || hasVideo;
-    $("#open-playback").textContent = liveFile ? "Tạm dừng / tua để đọc biển số" : "Xem lại video đã quét";
-    $("#return-live").hidden = !(hasVideo && liveFile);
+    $("#open-playback").textContent = "Xem lại video đã quét";
     $("#screen-wrap").hidden = status.is_file_source && !status.live_preview && !hasVideo;
     switchToVideoPlayer(hasVideo);
     if (hasVideo) {
       fetchAndRenderSeekbar();
+      playbackOverlay.refresh().catch(() => {});
     } else {
       videoDuration = 0;
       if ($('#seekbar-wrap')) $('#seekbar-wrap').hidden = true;
@@ -495,7 +583,7 @@ async function refresh() {
     // Show live AI stream only while running (not when video player is active)
     if (status.live_preview && !hasVideo && !submitting && status.revision && status.revision !== revision) {
       revision = status.revision;
-      if ($("#frame").hidden) $("#frame").src = `/api/stream?t=${Date.now()}`;
+      if (!live.running) live.start();
       $("#frame").hidden = false; $("#empty").hidden = true;
     }
     renderEvents(rows);
@@ -542,7 +630,7 @@ async function startAnalysis() {
   try {
     await json("/api/analyze", {method: "POST", body});
     if (importing) { videoInput.value = ""; resetRoi(); }
-    revision = -1; $("#frame").removeAttribute("src"); $("#frame").hidden = true; $("#empty").hidden = false;
+    revision = -1; live.stop(); $("#frame").hidden = true; $("#empty").hidden = false;
   } catch (error) {
     $("#error").textContent = error.message;
     $("#start").disabled = videoInput.disabled = false;

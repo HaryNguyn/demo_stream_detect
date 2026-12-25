@@ -77,6 +77,27 @@ def locate_plate(model, image, previous=None, *, imgsz=320, confidence=0.5, lowe
     return None
 
 
+def find_whole_plate(model, wider, clipped, *, imgsz, confidence):
+    """Search a wider crop around the vehicle for the plate the vehicle box cut through.
+
+    wider is (wide_image, (ox, oy)): the vehicle crop's origin inside wide_image.
+    clipped is the cut plate box in vehicle-crop pixels. Only a plate that contains
+    the cut box's center is accepted, so another vehicle's plate in the wider crop
+    is not taken. Returns ((x1, y1, x2, y2) in wide_image pixels, confidence) or None.
+    """
+    wide, (ox, oy) = wider
+    if not wide.size:
+        return None
+    cx, cy = (clipped[0] + clipped[2]) / 2 + ox, (clipped[1] + clipped[3]) / 2 + oy
+    boxes = model.predict(wide, conf=confidence, imgsz=imgsz, verbose=False)[0].boxes
+    best = None
+    for box in boxes:
+        x1, y1, x2, y2 = box.xyxy[0].tolist()
+        if x1 <= cx <= x2 and y1 <= cy <= y2 and (best is None or float(box.conf.item()) > best[1]):
+            best = ((x1, y1, x2, y2), float(box.conf.item()))
+    return best
+
+
 def apply_plate_read(vehicle, diagnostic, ocr):
     vehicle.plate_ocr_score = float(ocr["score"])
     format_status = ocr.get("format_status", "unverified")
@@ -121,6 +142,7 @@ def recognize_vehicle(
     skip_plate=False,
     plate_confidence=0.5,
     logo_confidence=0.4,
+    wider=None,
 ):
     diagnostic = {"status": "Không có ảnh xe", "image": None, "text": "", "score": 0.0}
     previous = vehicle.plate_box
@@ -160,6 +182,23 @@ def recognize_vehicle(
         assessment = plate_quality(
             plate_image, plate_conf, (px1, py1, px2, py2), image.shape, **(quality_options or {}),
         )
+        if assessment["quality_factors"]["edge_score"] == 0 and wider is not None:
+            # The vehicle box cut through the plate: look again in a wider crop of the frame.
+            whole = find_whole_plate(plate_model, wider, (px1, py1, px2, py2),
+                                     imgsz=plate_imgsz, confidence=plate_confidence)
+            if whole is not None:
+                wide, (ox, oy) = wider
+                (wx1, wy1, wx2, wy2), plate_conf = whole
+                plate_image = crop(wide, (wx1, wy1, wx2, wy2))
+                px1, py1, px2, py2 = wx1 - ox, wy1 - oy, wx2 - ox, wy2 - oy
+                assessment = plate_quality(
+                    plate_image, plate_conf, (wx1, wy1, wx2, wy2), wide.shape, **(quality_options or {}),
+                )
+                diagnostic["plate_widened"] = True
+        if not plate_image.size:
+            vehicle.reject("empty_plate_crop")
+            diagnostic["status"] = "Vùng biển rỗng"
+            return diagnostic
         if not assessment["aspect_ok"]:
             vehicle.reject("plate_bad_aspect")
             diagnostic.update(status="Tỷ lệ khung không phù hợp với biển số")
@@ -186,6 +225,16 @@ def recognize_vehicle(
                 vehicle.add_sample("plate", plate_sample)
             vehicle.reject("ocr_disabled")
             diagnostic.update(image=plate_image, status="Có biển nhưng chưa bật OCR")
+            return diagnostic
+        if assessment["quality_factors"]["edge_score"] == 0:
+            # The plate still touches an edge (no wider crop, or the frame edge): the
+            # vehicle box cut through it. A two-line plate then shows only its lower line
+            # (29H 945.52 read as "94552" at 99.6%), and that vote nearly tied the full
+            # read and kept the plate unconfirmed. Keep the image as evidence, no OCR.
+            if plate_sample:
+                vehicle.add_sample("plate", plate_sample)
+            vehicle.reject("plate_clipped", f"{px2 - px1:.0f}x{py2 - py1:.0f}px chạm mép ảnh xe")
+            diagnostic.update(image=plate_image, status="Biển bị cắt ở mép ảnh xe, chờ khung khác")
             return diagnostic
         sharpness = assessment["quality_factors"]["sharpness"]
         too_small = plate_image.shape[1] < min_plate_width

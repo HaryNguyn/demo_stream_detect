@@ -33,21 +33,29 @@ STREAM_LIMITS = {"low": (1280, 720), "medium": (1920, 1080), "high": (1920, 1080
 # scans (no frames dropped, so this only changes how long a scan takes);
 # "live" bounds per-frame work for cameras/URLs/realtime playback, where a
 # slow CPU otherwise sheds frames and collects fewer samples per vehicle.
+# The vehicle detector stays at 640 px on medium/high CPUs: on a gate camera
+# clip, YOLO11n kept a box on 791/902 frames at 640 px but only 601 at 512 and
+# 483 at 416, losing close cars that fill the frame. 640 px costs ~40 ms per
+# frame on a medium CPU, still inside a 15 fps budget (67 ms).
+# Plates are sampled every 0.4 s on medium/high CPUs: a car crosses a gate camera
+# in ~2 s, and at 0.8 s it got ~3 tries, one often cut by the frame edge, leaving
+# a single read where 2 are needed to confirm. Recognition runs on its own worker
+# thread, so sampling more often does not slow vehicle tracking.
 AUTO_TUNING = {
     "low": {
-        "file_preset": "fast", "file_stride": 4,
+        "file_preset": "fast", "file_stride": 4, "file_detector_imgsz": 416,
         "live": {"detector_imgsz": 320, "plate_imgsz": 320, "max_recognitions_per_frame": 1,
                  "sample_interval_seconds": 1.0},
     },
     "medium": {
-        "file_preset": "fast", "file_stride": 3,
-        "live": {"detector_imgsz": 416, "plate_imgsz": 320, "max_recognitions_per_frame": 1,
-                 "sample_interval_seconds": 0.8},
+        "file_preset": "fast", "file_stride": 3, "file_detector_imgsz": 640,
+        "live": {"detector_imgsz": 640, "plate_imgsz": 320, "max_recognitions_per_frame": 1,
+                 "sample_interval_seconds": 0.4},
     },
     "high": {
-        "file_preset": "balanced", "file_stride": 2,
-        "live": {"detector_imgsz": 512, "plate_imgsz": 640, "max_recognitions_per_frame": 2,
-                 "sample_interval_seconds": 0.5},
+        "file_preset": "balanced", "file_stride": 2, "file_detector_imgsz": 640,
+        "live": {"detector_imgsz": 640, "plate_imgsz": 640, "max_recognitions_per_frame": 2,
+                 "sample_interval_seconds": 0.4},
     },
 }
 
@@ -269,6 +277,22 @@ def ensure_torch_threads():
 
         if torch.get_num_threads() != desired:
             torch.set_num_threads(desired)
+    except Exception:
+        pass
+
+
+def limit_thread_torch_threads(count):
+    """Cap PyTorch threads for the calling thread only (OpenMP settings are per thread).
+
+    The plate/logo worker uses this so it does not take the CPU from vehicle
+    tracking: measured on a 6-core i5, tracking went from 26 ms alone to 72 ms
+    beside a 5-thread logo model, and to 35 ms beside a 1-thread one.
+    """
+    try:
+        import torch
+
+        if torch.get_num_threads() != count:
+            torch.set_num_threads(count)
     except Exception:
         pass
 

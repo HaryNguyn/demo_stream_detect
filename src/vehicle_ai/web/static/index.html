@@ -6,6 +6,7 @@
   <title>Vehicle AI · Nhận diện xe</title>
   <link rel="stylesheet" href="/static/style.css">
   <script src="/static/camera-source.js" defer></script>
+  <script src="/static/overlay.js" defer></script>
   <script src="/static/app.js" defer></script>
 </head>
 <body>
@@ -81,13 +82,13 @@
       <p id="camera">Chọn nguồn video để bắt đầu</p>
       <progress id="progress" max="100" value="0"></progress>
       <button type="button" id="open-playback" hidden>Xem lại video đã quét</button>
-      <button type="button" id="return-live" hidden>Trở về luồng trực tiếp</button>
       <div class="screen" id="screen-wrap">
-        <img id="frame" alt="Khung hình nhận diện AI" hidden>
+        <canvas id="frame" class="live-canvas" aria-label="Khung hình nhận diện AI" hidden></canvas>
         <video id="playback" controls preload="metadata" hidden crossorigin="anonymous">
           <source id="playback-src">
           Trình duyệt không hỗ trợ phát video.
         </video>
+        <canvas id="playback-overlay" class="playback-overlay" aria-hidden="true" hidden></canvas>
         <img id="detect-overlay" class="detect-overlay" alt="Kết quả detect" hidden>
         <div id="detect-status" class="detect-status" hidden>🔍 Đang detect…</div>
         <div id="empty">▶<p>Khung hình nhận diện sẽ xuất hiện tại đây</p></div>
@@ -101,7 +102,7 @@
       </div>
       <p id="frames">Đang chờ video</p>
       <p id="scan-timing" hidden></p>
-      <p class="overlay-help">File được quét nền từ đầu đến cuối. Chế độ Tự động phân tích 1 trong mỗi 3 khung hình; chế độ Nhanh phân tích 1 trong mỗi 4 khung hình. Sau khi quét xong, có thể tua video để xem lại.</p>
+      <p class="overlay-help">File được quét nền từ đầu đến cuối. Chế độ Tự động phân tích 1 trong mỗi 3 khung hình; chế độ Nhanh phân tích 1 trong mỗi 4 khung hình. Sau khi quét xong, phát lại hoặc tua video vẫn hiện khung nhận diện ngay, nội suy giữa các khung đã phân tích.</p>
       <details open><summary>Chẩn đoán nhận diện biển số</summary><p id="diagnostic">Chưa có dữ liệu</p></details>
       <details><summary>Tìm chỗ làm sót xe / ngưỡng đang dùng</summary>
         <p id="threshold-summary">Chưa có thông số ngưỡng.</p>

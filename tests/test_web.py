@@ -141,7 +141,13 @@ class LocalWebTests(unittest.TestCase):
                 found = self.client.post("/api/analyze-frame", data=encoded.tobytes())
             self.assertEqual(found.headers["X-Plate-Reads"], "30A12345 (92%)")
             self.assertEqual(recognizer.predict.call_args.kwargs["input"].shape[:2], (20, 50))
+            # The browser asks for boxes to draw on its canvas, paused or playing.
+            with patch("vehicle_ai.recognition.inference.locate_plate", return_value=((5, 7, 55, 27), .95)):
+                boxes = self.client.post("/api/analyze-frame?format=boxes", data=encoded.tobytes()).json
             load.assert_called_once()
+        self.assertEqual(boxes["boxes"], [[-1, 0.1, 0.125, 0.8, 0.875, 0.15, 0.2125, 0.65, 0.4625]])
+        self.assertEqual(boxes["tracks"], {"-1": {"plate": "30A12345", "confirmed": False, "brand": "", "type": "car"}})
+        self.assertEqual((boxes["status"], boxes["reads"]), ("read", ["30A12345 (92%)"]))
 
         self.assertEqual(analyzed.status_code, 200)
         self.assertEqual(plate_detector.predict.call_args.kwargs["conf"], .1)
@@ -229,7 +235,7 @@ class LocalWebTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/status").json["status"], "idle")
 
     def test_duration_limit_applies_only_to_stream_with_either_upload_speed(self):
-        for preset, stride, size in (("custom", 1, 640), ("auto", 3, 416), ("fast", 4, 640)):
+        for preset, stride, size in (("custom", 1, 640), ("auto", 3, 640), ("fast", 4, 640)):
             with self.subTest(preset=preset):
                 with patch("vehicle_ai.web.app.Thread") as thread:
                     response = self.client.post("/api/analyze", data={
@@ -254,11 +260,45 @@ class LocalWebTests(unittest.TestCase):
                     [(run["max_seconds"], run["scan"], run["config"].detector_frame_stride,
                       run["config"].detector_imgsz) for run in runs],
                      [(0, True, stride, size), (0, True, stride, size),
-                      (5, False, 2, 416 if preset == "auto" else 640)],
+                      (5, False, 2, 640)],
                 )
                 self.assertEqual(self.client.get("/api/status").json["status"], "done")
 
-    def test_realtime_upload_publishes_preview_without_url(self):
+    def test_file_boxes_are_recorded_for_the_browser_player(self):
+        with patch("vehicle_ai.web.app.Thread") as thread:
+            self.client.post("/api/analyze", data={
+                "video": (BytesIO(b"video"), "sample.mp4"), "file_mode": "realtime",
+            })
+        worker = thread.call_args.kwargs
+        self.addCleanup(worker["args"][-1].cleanup)
+        self.assertEqual(self.client.get("/api/tracks").status_code, 404)
+        snapshots = [
+            {"frame": frame, "t": frame / 25, "boxes": [[3, 0.1, 0.2, 0.3, 0.4]],
+             "tracks": {3: {"plate": "30A12345", "confirmed": True, "brand": "", "type": "Ô tô con"}}}
+            for frame in (0, 3)
+        ]
+
+        def play(*args, **kwargs):
+            self.assertEqual(kwargs["overlay_style"], "none")
+            self.assertIsNone(kwargs["on_frame"])  # the browser plays the file itself
+            for snapshot in snapshots:
+                kwargs["on_tracks"](snapshot)
+
+        with (
+            patch("vehicle_ai.recognition.loader.prepare_models",
+                  return_value=(PipelineConfig(vehicle_weights="v"), None, None, None)),
+            patch("vehicle_ai.video.pipeline.analyze_video", side_effect=play),
+            patch("vehicle_ai.web.app.log_video_scan"),
+        ):
+            worker["target"](*worker["args"])
+        timeline = self.client.get("/api/tracks").json
+        self.assertTrue(timeline["complete"])
+        self.assertEqual([frame[0] for frame in timeline["frames"]], [0, 3])
+        self.assertEqual(timeline["tracks"]["3"]["plate"], "30A12345")
+        self.assertEqual([frame[0] for frame in self.client.get("/api/tracks?since=0").json["frames"]], [3])
+        self.assertEqual(self.client.get("/api/tracks?since=x").status_code, 400)
+
+    def test_realtime_upload_plays_in_one_browser_player(self):
         with patch("vehicle_ai.web.app.Thread") as thread:
             response = self.client.post("/api/analyze", data={
                 "video": (BytesIO(b"video"), "sample.mp4"), "file_mode": "realtime", "speed_preset": "auto",
@@ -271,8 +311,10 @@ class LocalWebTests(unittest.TestCase):
             self.assertTrue(kwargs["realtime"])
             self.assertFalse(kwargs["scan"])
             self.assertEqual(kwargs["config"].max_recognitions_per_frame, 1)
-            self.assertEqual(kwargs["config"].detector_imgsz, 416)
-            kwargs["on_frame"](1, 10, np.zeros((10, 10, 3), dtype=np.uint8))
+            self.assertEqual(kwargs["config"].detector_imgsz, 640)  # 416 px misses close cars
+            self.assertIsNone(kwargs["on_frame"])  # no server frames: one seekable <video>
+            kwargs["on_progress"](4, 10)
+            self.assertEqual(self.client.get("/api/status").json["frame"], 4)
 
         with (
             patch("vehicle_ai.recognition.loader.prepare_models",
@@ -284,7 +326,7 @@ class LocalWebTests(unittest.TestCase):
         status = self.client.get("/api/status").json
         self.assertEqual(status["status"], "done", status["error"])
         self.assertTrue(status["live_preview"])
-        self.assertEqual(self.client.get("/api/frame").mimetype, "image/jpeg")
+        self.assertTrue(status["has_video"])
 
     def test_video_timing_reports_progress_and_persists_final_stats(self):
         with patch("vehicle_ai.web.app.Thread") as thread:
@@ -496,7 +538,9 @@ class LocalWebTests(unittest.TestCase):
             import numpy as np
             self.assertTrue(kwargs["realtime"])
             self.assertFalse(kwargs["recognized_only"])
-            kwargs["on_frame"](1, 10, np.zeros((24, 32, 3), dtype=np.uint8))
+            kwargs["on_tracks"]({"frame": 3, "t": 0.12, "boxes": [[3, 0.1, 0.2, 0.3, 0.4]],
+                                 "tracks": {3: {"plate": "", "confirmed": False, "brand": "", "type": "Ô tô con"}}})
+            kwargs["on_frame"](4, 10, np.zeros((24, 32, 3), dtype=np.uint8))
             kwargs["on_event"]({"Biển số": ""})
 
         with (
@@ -511,6 +555,14 @@ class LocalWebTests(unittest.TestCase):
             chunk = next(response.response)
             self.assertIn(b"Content-Type: image/jpeg", chunk)
             self.assertIn(b"\xff\xd8", chunk)
+        with self.client.get("/api/live", buffered=False) as response:
+            chunk = next(response.response)
+        head, _, body = chunk.partition(b"\r\n\r\n")
+        self.assertIn(b"X-Frame: 3", head)  # on_frame frame 4 is index 3
+        tracks = json.loads(head.split(b"X-Tracks: ")[1].split(b"\r\n")[0])
+        self.assertEqual(tracks["frame"], 3)
+        self.assertEqual(tracks["tracks"]["3"]["type"], "Ô tô con")  # ASCII-escaped in the header
+        self.assertTrue(body.startswith(b"\xff\xd8"))
 
     def test_evidence_download_and_path_boundary(self):
         event = self.store.append({"Track ID": 1, "Biển số": "29A12345"})

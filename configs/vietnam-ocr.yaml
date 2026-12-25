@@ -58,4 +58,4 @@ quality_target_width: 100
 quality_target_height: 32
 quality_target_sharpness: 150
 quality_edge_margin: 2
-quality_expected_ratios: [2.0, 3.5]
+quality_expected_ratios: [1.5, 2.0, 3.5]

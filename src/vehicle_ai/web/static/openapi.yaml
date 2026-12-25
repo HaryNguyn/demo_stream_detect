@@ -91,6 +91,28 @@ paths:
       description: Mở /api/stream trong tab riêng để xem khi đang xử lý. Execute có thể chờ đến khi luồng kết thúc.
       responses:
         '200': {description: Luồng multipart/x-mixed-replace.}
+  /api/live:
+    get:
+      tags: [Video]
+      summary: Luồng khung hình sạch kèm box nhận diện
+      description: >-
+        Giống /api/stream nhưng khung hình không vẽ box. Mỗi phần có header X-Frame (số khung) và
+        X-Tracks (JSON ASCII: frame, t, boxes, tracks của lần phân tích AI mới nhất). Trình duyệt tự vẽ box.
+        Mỗi box là [track_id, x1, y1, x2, y2] hoặc thêm [px1, py1, px2, py2] của biển số; tọa độ 0..1.
+      responses:
+        '200': {description: Luồng multipart/x-mixed-replace.}
+  /api/tracks:
+    get:
+      tags: [Video]
+      summary: Box của mọi khung đã phân tích trong video tệp gần nhất
+      description: Dùng để vẽ box khi phát lại và tua mà không chạy lại model. Đổi nguồn thì revision tăng.
+      parameters:
+        - {in: query, name: since, schema: {type: integer, default: -1}, description: Chỉ lấy khung có số lớn hơn giá trị này.}
+      responses:
+        '200':
+          description: 'fps, roi, complete, last_frame, revision, frames: [[frame, t, boxes]], tracks: {id: {plate, confirmed, brand, type}}.'
+        '400': {description: since không phải số nguyên.}
+        '404': {description: Chưa có dữ liệu box cho video.}
   /api/analyze-frame:
     post:
       tags: [Video]

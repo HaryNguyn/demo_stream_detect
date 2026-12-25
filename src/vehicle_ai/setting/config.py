@@ -67,7 +67,9 @@ class PipelineConfig:
     # Tỉ lệ W/H chuẩn biển VN: ô tô 34×14=2.43, xe máy 2 hàng 22×8=2.75,
     # xe máy 1 hàng 21×14.5=1.45, xe tải 52×11=4.73.
     # [2.0, 3.5] cho điểm biển thật cao hơn và loại hình vuông/dọc tốt hơn.
-    quality_expected_ratios: list[float] = field(default_factory=lambda: [2.0, 3.5])
+    # 1.5: biển 2 dòng ô tô nhìn từ camera cổng (đo 1.38-1.62 trên box thật); thiếu tỉ lệ này
+    # ảnh biển 2 dòng bị nhân 0.84-0.90 và tụt dưới ngưỡng chất lượng 0.5 dù đọc đúng.
+    quality_expected_ratios: list[float] = field(default_factory=lambda: [1.5, 2.0, 3.5])
     plate_confidence: float = 0.5
     logo_confidence: float = 0.4
 

@@ -10,7 +10,7 @@ MIN_PLATE_ASPECT_SCORE = 0.60
 
 
 def plate_quality(image, confidence, box, car_shape, *, target_width=100, target_height=32,
-                  target_sharpness=150, edge_margin=2, expected_ratios=(2.0, 3.5)):
+                  target_sharpness=150, edge_margin=2, expected_ratios=(1.5, 2.0, 3.5)):
     height, width = image.shape[:2]
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
     sharpness = float(cv2.Laplacian(gray, cv2.CV_64F).var())
