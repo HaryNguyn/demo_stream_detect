@@ -25,8 +25,20 @@ Trong `vietnam-ocr.yaml`, detector xe và biển dùng đầu vào 640 px; ngân
 
 ## Tìm mã nguồn
 
-- `app.py`, `src/vehicle_ai/web.py`, `web_static/`: máy chủ Flask, API và giao diện HTML/CSS/JS.
-- Trong `src/vehicle_ai/`: `capture.py`, `pipeline.py`, `session.py` điều phối nguồn và track; `inference.py`, `ocr.py`, `aggregation.py`, `evidence.py` xử lý model, bỏ phiếu và bằng chứng; `persistence/sqlite.py` và `storage.py` lưu kết quả web và CLI.
+src/vehicle_ai/
+├── core/          domain, consensus, aggregation, plate_format, roi, quality, evidence
+├── setting/       settings, config, hardware, read_log
+├── recognition/   inference, ocr, crnn, model_loader, web_models
+├── video/         capture, ip_camera, playback, session, pipeline
+├── image/         plate_reader.py      (trước là plate_image.py)
+├── events/        recorder.py          (trước là result_filter.py)
+├── persistence/   sqlite.py, experiment.py (trước là storage.py)
+├── ml/            datasets, annotation, training, evaluation, measurement, log_analysis, excel_truth
+├── web/           app.py (trước là web.py), static/ (trước là web_static/)
+└── cli/           main.py (trước là cli.py)
+
+- `app.py`, `src/vehicle_ai/web/app.py`, `web/static/`: máy chủ Flask, API và giao diện HTML/CSS/JS.
+- Trong `src/vehicle_ai/`: `video/` (`capture.py`, `pipeline.py`, `session.py`) điều phối nguồn và track; `recognition/` (`inference.py`, `ocr.py`) chạy model; `core/` (`aggregation.py`, `consensus.py`, `evidence.py`) bỏ phiếu và chấm bằng chứng; `events/recorder.py` gộp event; `persistence/sqlite.py` và `persistence/experiment.py` lưu kết quả web và CLI; `setting/` chứa cấu hình, đường dẫn và hồ sơ phần cứng; `ml/` chứa công cụ dữ liệu, huấn luyện và đánh giá.
 - `data/` chứa dữ liệu/nhãn/ROI; `runtime/` chứa dữ liệu sinh ra khi chạy; `scripts/` và `tests/` chứa công cụ đo và kiểm thử. `scripts/analyze_logs.py` đọc log sự kiện và log quét video để thống kê lý do chưa chốt, quality gate và tốc độ.
 
 ## Giới hạn và nguồn tham khảo

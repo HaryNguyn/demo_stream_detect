@@ -13,11 +13,11 @@ import random
 import sys
 import time
 
-from vehicle_ai.measurement import (
+from vehicle_ai.ml.measurement import (
     IMAGE_SUFFIXES, compact_result, read_jsonl, summarize_images,
 )
-from vehicle_ai.plate_image import DEFAULT_OPTIONS, recognize_image
-from vehicle_ai.read_log import logged_read, run_id
+from vehicle_ai.image.plate_reader import DEFAULT_OPTIONS, recognize_image
+from vehicle_ai.setting.read_log import logged_read, run_id
 
 
 def parse_options(items):
@@ -57,7 +57,7 @@ def load_truth(path, images=(), root="."):
     if not path:
         return truth
     if Path(path).suffix.lower() == ".xlsx":
-        from vehicle_ai.excel_truth import read_excel_truth
+        from vehicle_ai.ml.excel_truth import read_excel_truth
 
         rows = read_excel_truth(path)
         if "filename" not in rows[0]:

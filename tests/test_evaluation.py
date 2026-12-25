@@ -5,16 +5,16 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from vehicle_ai.config import PipelineConfig
-from vehicle_ai.evaluation import evaluate_events
-from vehicle_ai.measurement import (
+from vehicle_ai.setting.config import PipelineConfig
+from vehicle_ai.ml.evaluation import evaluate_events
+from vehicle_ai.ml.measurement import (
     compact_result,
     parse_video_name,
     rebase_config_paths,
     resolution_overrides,
     summarize_images,
 )
-from vehicle_ai.pipeline import analyze_video
+from vehicle_ai.video.pipeline import analyze_video
 
 
 class EvaluationTests(unittest.TestCase):
@@ -152,9 +152,9 @@ class SourceSizeTests(unittest.TestCase):
         session.finalize.return_value = []
         stats = {}
         with (
-            patch("vehicle_ai.pipeline.YOLO"),
-            patch("vehicle_ai.pipeline.RecognitionSession", return_value=session),
-            patch("vehicle_ai.pipeline.open_capture", return_value=capture),
+            patch("vehicle_ai.video.pipeline.YOLO"),
+            patch("vehicle_ai.video.pipeline.RecognitionSession", return_value=session),
+            patch("vehicle_ai.video.pipeline.open_capture", return_value=capture),
         ):
             analyze_video("video.mp4", "test", "model.pt",
                           config=PipelineConfig(vehicle_weights="v"), on_stats=stats.update)

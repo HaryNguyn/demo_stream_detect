@@ -13,13 +13,13 @@ dynamic = ["dependencies"]
 dev = ["ruff>=0.8,<1"]
 
 [project.scripts]
-vehicle-ai = "vehicle_ai.cli:main"
+vehicle-ai = "vehicle_ai.cli.main:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-vehicle_ai = ["web_static/*"]
+vehicle_ai = ["web/static/*"]
 
 [tool.setuptools.dynamic]
 dependencies = {file = ["requirements.txt"]}

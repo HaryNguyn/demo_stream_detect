@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import sys
 
-from vehicle_ai.web import create_app
+from vehicle_ai.web.app import create_app
 
 
 def disable_windows_speed_throttling():
@@ -59,8 +59,8 @@ def main():
     args = parser.parse_args()
     import logging
 
-    from vehicle_ai.hardware import start_profile_job
-    from vehicle_ai.settings import project_dir
+    from vehicle_ai.setting.hardware import start_profile_job
+    from vehicle_ai.setting.settings import project_dir
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     # Background job: inspect the CPU and time the detector while the server starts.

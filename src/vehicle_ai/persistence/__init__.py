@@ -3,7 +3,7 @@ import logging
 from pathlib import Path
 from typing import Protocol
 
-from ..settings import get_setting, project_dir
+from ..setting.settings import get_setting, project_dir
 from .sqlite import SQLiteEventStore
 
 __all__ = ["EventRepository", "SQLiteEventStore", "create_event_store"]

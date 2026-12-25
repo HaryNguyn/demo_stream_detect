@@ -15,16 +15,16 @@ import numpy as np
 
 from event_store_stub import EventStoreStub
 
-from vehicle_ai.aggregation import MAX_IMAGE_SAMPLES, Vehicle
-from vehicle_ai.config import PipelineConfig
-from vehicle_ai.consensus import classification_decisions
-from vehicle_ai.domain import event_from_row
-from vehicle_ai.evaluation import compare_reports, evaluate_events, read_events
-from vehicle_ai.evidence import save_event_images
+from vehicle_ai.core.aggregation import MAX_IMAGE_SAMPLES, Vehicle
+from vehicle_ai.setting.config import PipelineConfig
+from vehicle_ai.core.consensus import classification_decisions
+from vehicle_ai.core.domain import event_from_row
+from vehicle_ai.ml.evaluation import compare_reports, evaluate_events, read_events
+from vehicle_ai.events.evidence_files import save_event_images
 from vehicle_ai.persistence import create_event_store
-from vehicle_ai.quality import plate_quality
-from vehicle_ai.result_filter import EvidenceRecorder, unique_results
-from vehicle_ai.storage import ExperimentWriter, MergedExperimentStore
+from vehicle_ai.core.quality import plate_quality
+from vehicle_ai.events.recorder import EvidenceRecorder, unique_results
+from vehicle_ai.persistence.experiment import ExperimentWriter, MergedExperimentStore
 
 
 class StorageTests(unittest.TestCase):

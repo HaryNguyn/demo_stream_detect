@@ -17,7 +17,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from vehicle_ai.log_analysis import (
+from vehicle_ai.ml.log_analysis import (
     analyze_events, analyze_scans, compare_metrics, format_comparison,
     format_events_summary, format_scans_summary, load_run_info, load_thresholds,
     read_jsonl, run_thresholds,

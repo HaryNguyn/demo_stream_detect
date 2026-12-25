@@ -14,8 +14,8 @@ import sys
 
 import yaml
 
-from vehicle_ai.config import load_config
-from vehicle_ai.measurement import (
+from vehicle_ai.setting.config import load_config
+from vehicle_ai.ml.measurement import (
     RESOLUTION_SIZES, VIDEO_SUFFIXES, parse_video_name, rebase_config_paths,
     resolution_overrides,
 )

@@ -8,10 +8,10 @@ import numpy as np
 import torch
 import ultralytics
 
-from vehicle_ai.cli import main as cli
-from vehicle_ai.crnn import CRNNRecognizer, preprocess
-from vehicle_ai.datasets import write_manifest
-from vehicle_ai.training import export_model, train_crnn, train_detector
+from vehicle_ai.cli.main import main as cli
+from vehicle_ai.recognition.crnn import CRNNRecognizer, preprocess
+from vehicle_ai.ml.datasets import write_manifest
+from vehicle_ai.ml.training import export_model, train_crnn, train_detector
 
 
 def main():

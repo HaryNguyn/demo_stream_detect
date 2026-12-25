@@ -11,13 +11,14 @@ import numpy as np
 import torch
 from ultralytics.engine.results import Results
 
-from vehicle_ai.aggregation import Vehicle
-from vehicle_ai.config import PipelineConfig
-from vehicle_ai.inference import draw_anpr_preview, draw_recognition, locate_plate, recognize_vehicle
-from vehicle_ai.ocr import VietnamesePlateRecognizer, inspect_predictions
-from vehicle_ai.roi import center_in_roi, validate_roi
-from vehicle_ai.session import RecognitionSession
-from vehicle_ai.storage import ExperimentWriter
+from vehicle_ai.core.aggregation import Vehicle
+from vehicle_ai.setting.config import PipelineConfig
+from vehicle_ai.recognition.inference import locate_plate, recognize_vehicle
+from vehicle_ai.recognition.overlay import draw_anpr_preview, draw_recognition
+from vehicle_ai.recognition.ocr import VietnamesePlateRecognizer, inspect_predictions
+from vehicle_ai.core.roi import center_in_roi, validate_roi
+from vehicle_ai.video.session import RecognitionSession
+from vehicle_ai.persistence.experiment import ExperimentWriter
 
 
 class SessionTests(unittest.TestCase):
@@ -236,8 +237,8 @@ class ROIBatchTests(unittest.TestCase):
             return diagnostic
 
         reads = [{"text": text, "score": .95, "accepted": True} for text in ("29A12345", "30A67890")]
-        with patch("vehicle_ai.session.recognize_vehicle", side_effect=prepare), \
-                patch("vehicle_ai.session.inspect_plates", return_value=reads) as batch:
+        with patch("vehicle_ai.video.session.recognize_vehicle", side_effect=prepare), \
+                patch("vehicle_ai.video.session.inspect_plates", return_value=reads) as batch:
             session.feed(frame, 0)
             self.assertEqual(batch.call_count, 1)
             self.assertEqual(len(batch.call_args.args[1]), 2)
@@ -261,7 +262,7 @@ class RecognitionBudgetTests(unittest.TestCase):
             [0, 0, 160, 160, 2, .9, 2],
             [200, 200, 500, 500, 3, .9, 2],
         ], max_recognitions_per_frame=1)
-        with patch("vehicle_ai.session.recognize_vehicle", return_value={"status": "waiting"}) as read:
+        with patch("vehicle_ai.video.session.recognize_vehicle", return_value={"status": "waiting"}) as read:
             session.feed(frame, 0)
             self.assertIs(read.call_args.args[0], session.tracks[3])
             session.feed(frame, .5)
@@ -281,7 +282,7 @@ class RecognitionBudgetTests(unittest.TestCase):
             })
             return {"status": "Đọc được biển"}
 
-        with patch("vehicle_ai.session.recognize_vehicle", side_effect=read) as recognize:
+        with patch("vehicle_ai.video.session.recognize_vehicle", side_effect=read) as recognize:
             for i in range(8):
                 session.feed(frame, i * .5)
             self.assertEqual(recognize.call_count, 4)
@@ -293,7 +294,7 @@ class RecognitionBudgetTests(unittest.TestCase):
         session, frame = self.session(
             [[0, 0, 200, 200, 1, .9, 2]], plate_confidence=.1, detector_confidence=.7,
         )
-        with patch("vehicle_ai.session.recognize_vehicle", return_value={"status": "waiting"}) as read:
+        with patch("vehicle_ai.video.session.recognize_vehicle", return_value={"status": "waiting"}) as read:
             session.feed(frame, 0)
         self.assertEqual(read.call_args.kwargs["plate_confidence"], .1)
         self.assertEqual(session.config.detector_confidence, .7)
@@ -331,7 +332,7 @@ class RecognitionBudgetTests(unittest.TestCase):
         model = Mock()
         model.predict.return_value = [result]
         vehicle = Vehicle(0)
-        with patch("vehicle_ai.inference.inspect_plate") as ocr:
+        with patch("vehicle_ai.recognition.inference.inspect_plate") as ocr:
             recognize_vehicle(vehicle, image, None, model, Mock(), min_plate_width=32)
             ocr.assert_not_called()
         self.assertIsNotNone(vehicle.plate_box)

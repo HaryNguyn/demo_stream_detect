@@ -11,7 +11,7 @@ import shutil
 import yaml
 from ultralytics import YOLO
 
-from vehicle_ai.datasets import sha256
+from vehicle_ai.ml.datasets import sha256
 
 CUSTOM_TO_COCO = {0: 2, 1: 3, 2: 5, 3: 7}
 

@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Vehicle AI · Nhận diện xe</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/camera-source.js" defer></script>
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+<header><span class="logo">VA</span><div><h1>Vehicle AI</h1><p>Nhận diện phương tiện & biển số · Local workspace</p></div><nav class="nav"><a class="action" href="/camera">Cấu hình camera</a><a class="action" href="/plate">Nhận diện từ ảnh</a><span class="badge">LOCAL</span></nav></header>
+<main>
+  <form id="source" class="panel controls">
+    <label>Chế độ cho video nhập<select name="file_mode"><option value="scan">Quét toàn bộ video</option><option value="realtime">Phát và nhận diện theo thời gian thực</option></select></label>
+    <label><span><input id="draw-roi" type="checkbox" style="width:auto"> Vẽ ROI trước khi chạy</span></label>
+    <label>Nhập video (có thể chọn nhiều)<input name="video" type="file" accept=".mp4,.avi,.mov,.mkv" multiple></label>
+    <section id="roi-editor" hidden>
+      <p>Bấm lần lượt các góc trên ảnh để khoanh vùng (ít nhất 3 điểm), rồi bấm Phân tích video. Vùng này áp dụng cho tất cả tệp đã chọn.</p>
+      <canvas id="roi-frame" aria-label="Ảnh video để vẽ vùng ROI"></canvas>
+      <button type="button" id="roi-undo">Hoàn tác điểm cuối</button>
+      <span id="roi-count"></span>
+    </section>
+    <section id="camera-source" class="camera-source" aria-live="polite">
+      <span class="camera-source-label">Hoặc nguồn camera:</span>
+      <span id="camera-summary">Chưa chọn camera</span>
+      <a class="action" href="/camera">Cấu hình camera</a>
+      <button id="clear-camera" type="button" hidden>Bỏ chọn camera</button>
+      <!-- Filled from the camera page selection; sent to /api/analyze as before. -->
+      <input type="hidden" name="url"><input type="hidden" name="source_mode" value="auto">
+      <input type="hidden" name="ip_cam_host"><input type="hidden" name="ip_cam_port">
+      <input type="hidden" name="ip_cam_user"><input type="hidden" name="ip_cam_password">
+      <input type="hidden" name="ip_cam_brand"><input type="hidden" name="ip_cam_channel">
+      <input type="hidden" name="ip_cam_stream"><input type="hidden" name="ip_cam_path">
+    </section>
+    <label id="stream-duration" hidden>Giới hạn URL/camera (giây, 0 = tới khi dừng)<input name="max_seconds" type="number" min="0" value="60" required disabled></label>
+    <label>Hiển thị nhận diện<select name="overlay_style"><option value="anpr">ANPR · Khung biển số (như demo)</option><option value="vehicle">Khung toàn xe + thông tin</option></select></label>
+    <label>FPS hiển thị khi chạy realtime<select name="live_preview_fps"><option value="">Theo cấu hình</option><option value="15">15 FPS</option><option value="30" selected>30 FPS</option><option value="60">60 FPS</option></select></label>
+    <label>Tốc độ xử lý<select name="speed_preset"><option value="auto" selected>Tự động · ưu tiên tốc độ cho video</option><option value="custom">Tùy chỉnh · theo cấu hình</option><option value="fast">Nhanh · ưu tiên FPS</option><option value="balanced">Cân bằng</option><option value="accurate">Chính xác · chậm hơn</option></select></label>
+    <button id="start" type="submit">▶ Phân tích video</button>
+    <button id="stop" type="button" disabled>■ Dừng phiên phân tích</button>
+    <details class="model-settings">
+      <summary>Cấu hình model nhận diện / OCR / ROI</summary>
+      <div class="settings-grid">
+        <label>Chế độ cấu hình<select id="mode" name="mode"><option value="manual">Chọn model thủ công</option><option value="yaml">Pipeline YAML</option></select></label>
+        <label>ROI JSON (tùy chọn)<input name="roi_path" placeholder="data/roi/camera.json"></label>
+      </div>
+      <p>Danh sách kết quả và CSV chỉ chứa xe có chuỗi biển số. Xe chưa đọc được vẫn nằm trong nhật ký chẩn đoán để kiểm tra.</p>
+      <div id="yaml-settings" class="settings-grid" hidden>
+        <label>Pipeline YAML<input name="config" value="configs/vietnam-ocr.yaml"></label>
+      </div>
+      <div id="manual-settings" class="settings-grid">
+        <label>Model loại xe<input name="vehicle_weights" placeholder="models/vehicle/yolo11n.pt"></label>
+        <label>Model logo / hãng<input name="logo_weights" placeholder="models/logo/logo.pt"></label>
+        <label>Model phát hiện biển số<input name="plate_weights" value="models/plate/best_stripped.onnx"></label>
+        <label>Model OCR ONNX<input name="ocr_weights" value="models/ocr/ocr_model.onnx"></label>
+        <label>Cấu hình OCR YAML<input name="ocr_config" value="models/ocr/ocr_model.yaml"></label>
+        <label>Kích thước đầu vào detector xe<input name="detector_imgsz" type="number" min="32" step="32" value="640"></label>
+        <label>Số xe đọc biển tối đa / frame AI<input name="max_recognitions_per_frame" type="number" min="1" value="2"></label>
+        <label>Chiều rộng xe tối thiểu (px)<input name="min_vehicle_width" type="number" min="0" value="120"></label>
+        <label>Ngưỡng detector biển (0–1)<input name="plate_confidence" type="number" min="0.01" max="1" step="0.01" value="0.5" required></label>
+        <label>Độ nét biển tối thiểu<input name="min_plate_sharpness" type="number" min="0" step="any" value="30" required></label>
+        <label>Tổng điểm OCR để chốt biển<input name="plate_confirm_score" type="number" min="0.1" step="0.1" value="1.8"></label>
+        <label>Kích thước đầu vào detector biển<input name="plate_imgsz" type="number" min="32" step="32" value="640"></label>
+        <label>Phần dưới xe tìm biển (1 = toàn xe)<input name="plate_lower_fraction" type="number" min="0.1" max="1" step="0.05" value="1"></label>
+        <label>Số luồng CPU cho OCR<input name="ocr_threads" type="number" min="1" placeholder="Tự động theo CPU"></label>
+        <label>Số biển tối đa / batch OCR<input name="ocr_batch_size" type="number" min="1" value="8"></label>
+        <label>Điểm chất lượng ảnh tối thiểu (0–1)<input name="min_image_quality" type="number" min="0" max="1" step="0.05" value="0.5"></label>
+        <label>Độ tin cậy phát hiện tối thiểu (0–1)<input name="min_evidence_detection" type="number" min="0" max="1" step="0.05" value="0.6"></label>
+        <label>Độ tin cậy OCR ảnh lưu tối thiểu (0–1)<input name="min_evidence_ocr" type="number" min="0" max="1" step="0.05" value="0.85"></label>
+        <label>Số ảnh tốt nhất mỗi loại / track<input name="evidence_top_k" type="number" min="3" max="5" value="5"></label>
+        <label>Cách biệt tổng phiếu OCR để chốt<input name="plate_confirm_margin" type="number" min="0" step="0.1" value="1"></label>
+        <label>Xe chưa đủ tin cậy<select name="keep_low_confidence"><option value="true">Giữ ảnh tốt nhất + nhãn tin cậy thấp</option><option value="false">Chỉ lưu xe đã xác nhận</option></select></label>
+      </div>
+    </details>
+  </form>
+  <p id="error" role="alert"></p>
+  <div class="workspace">
+    <section class="panel viewer">
+      <div class="section-title"><h2>Video phân tích</h2><span id="status" class="badge">Sẵn sàng</span></div>
+      <p id="camera">Chọn nguồn video để bắt đầu</p>
+      <progress id="progress" max="100" value="0"></progress>
+      <button type="button" id="open-playback" hidden>Xem lại video đã quét</button>
+      <button type="button" id="return-live" hidden>Trở về luồng trực tiếp</button>
+      <div class="screen" id="screen-wrap">
+        <img id="frame" alt="Khung hình nhận diện AI" hidden>
+        <video id="playback" controls preload="metadata" hidden crossorigin="anonymous">
+          <source id="playback-src">
+          Trình duyệt không hỗ trợ phát video.
+        </video>
+        <img id="detect-overlay" class="detect-overlay" alt="Kết quả detect" hidden>
+        <div id="detect-status" class="detect-status" hidden>🔍 Đang detect…</div>
+        <div id="empty">▶<p>Khung hình nhận diện sẽ xuất hiện tại đây</p></div>
+        <canvas id="capture-canvas" hidden></canvas>
+      </div>
+      <div id="seekbar-wrap" hidden>
+        <div id="seekbar-track">
+          <div id="seekbar-markers" aria-hidden="true"></div>
+        </div>
+        <p class="overlay-help seekbar-legend">▲ Mỗi vạch là thời điểm xe được nhận diện · Click vạch để tua đến đó</p>
+      </div>
+      <p id="frames">Đang chờ video</p>
+      <p id="scan-timing" hidden></p>
+      <p class="overlay-help">File được quét nền từ đầu đến cuối. Chế độ Tự động phân tích 1 trong mỗi 3 khung hình; chế độ Nhanh phân tích 1 trong mỗi 4 khung hình. Sau khi quét xong, có thể tua video để xem lại.</p>
+      <details open><summary>Chẩn đoán nhận diện biển số</summary><p id="diagnostic">Chưa có dữ liệu</p></details>
+      <details><summary>Tìm chỗ làm sót xe / ngưỡng đang dùng</summary>
+        <p id="threshold-summary">Chưa có thông số ngưỡng.</p>
+        <p id="rejection-summary">Chưa có track bị loại ở khâu lõi.</p>
+        <p id="filter-summary">Chưa có thống kê lọc kết quả.</p>
+        <p class="overlay-help">Nếu mắt thấy xe nhưng không có Track ID, detector không tạo track: hãy đối chiếu conf detector, ROI, độ phân giải và ground truth. Hệ thống chỉ gán mã lý do cho track tồn tại.</p>
+      </details>
+    </section>
+    <section class="panel results">
+      <div class="section-title"><h2>Thông tin xe</h2><span id="count" class="badge">0 xe</span><a class="action" href="/api/events.csv?format=plate">Xuất CSV</a></div>
+      <p id="quality-summary">Phiên hiện tại: chưa có kết quả</p>
+      <details><summary>Phạm vi nhận diện hãng</summary><p id="brand-coverage">Chưa có thông tin lớp của model hãng.</p></details>
+      <p>Giữ 3–5 ảnh tốt nhất nếu có · Xe chưa đạt ngưỡng được gắn nhãn độ tin cậy thấp · Gộp trùng theo nguồn + biển số</p>
+      <div id="cards" aria-live="polite"></div>
+    </section>
+  </div>
+</main>
+<dialog id="photo"><button id="close-photo" type="button">Đóng ✕</button><img alt="Ảnh nhận diện phóng lớn"></dialog>
+</body>
+</html>

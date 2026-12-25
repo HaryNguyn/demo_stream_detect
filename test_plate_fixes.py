@@ -4,7 +4,7 @@ import pathlib
 
 import numpy as np
 
-from vehicle_ai.quality import plate_quality, MIN_PLATE_ASPECT_SCORE
+from vehicle_ai.core.quality import plate_quality, MIN_PLATE_ASPECT_SCORE
 
 # --- syntax check ---
 errors = []

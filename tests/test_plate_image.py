@@ -8,13 +8,13 @@ import cv2
 import numpy as np
 
 from event_store_stub import EventStoreStub
-from vehicle_ai.config import PipelineConfig
-from vehicle_ai.plate_image import (
+from vehicle_ai.setting.config import PipelineConfig
+from vehicle_ai.image.plate_reader import (
     _crop_result, _full_image_plates, _ocr_plate, _tiled_image_plates, analyze_image, decode_image,
     normalize_options,
 )
-from vehicle_ai.web import create_app
-from vehicle_ai.plate_image import recognize_image
+from vehicle_ai.web.app import create_app
+from vehicle_ai.image.plate_reader import recognize_image
 
 
 class _Scalar:
@@ -138,8 +138,8 @@ class PlateImageTests(unittest.TestCase):
         ]:
             with (
                 self.subTest(kind=kind, shape=shape),
-                patch("vehicle_ai.plate_image.get_models", return_value=models) as load,
-                patch("vehicle_ai.plate_image.analyze_image", return_value={"vehicles": [{}]}) as scene,
+                patch("vehicle_ai.image.plate_reader.get_models", return_value=models) as load,
+                patch("vehicle_ai.image.plate_reader.analyze_image", return_value={"vehicles": [{}]}) as scene,
             ):
                 _, payload = cv2.imencode(".png", np.zeros((*shape, 3), np.uint8))
                 result = recognize_image(payload.tobytes(), {"input_kind": kind}, preview="none")
@@ -159,7 +159,7 @@ class PlateImageTests(unittest.TestCase):
         models = {"config": PipelineConfig(vehicle_weights="test"), "plate": Mock(), "recognizer": None}
         image = np.zeros((120, 1350, 3), np.uint8)
         for value, expected_sizes in [("auto", [640, 960, 640]), ("640", [640])]:
-            with patch("vehicle_ai.plate_image._full_image_plates", return_value=[]) as scan:
+            with patch("vehicle_ai.image.plate_reader._full_image_plates", return_value=[]) as scan:
                 options = normalize_options({"plate_imgsz": value, "input_kind": "scene"})
                 result = analyze_image(image, models, options, preview="none")
             regular_calls = [call for call in scan.call_args_list if not call.kwargs.get("recovery")]
@@ -169,7 +169,7 @@ class PlateImageTests(unittest.TestCase):
 
     def test_tiled_plate_scan_maps_boxes_and_discards_tile_edge_fragments(self):
         image = np.zeros((1000, 1000, 3), np.uint8)
-        with patch("vehicle_ai.plate_image.find_plate_boxes") as find:
+        with patch("vehicle_ai.image.plate_reader.find_plate_boxes") as find:
             find.side_effect = [
                 [([100, 100, 200, 140], .8)],
                 [([0, 100, 20, 140], .9)],
@@ -184,7 +184,7 @@ class PlateImageTests(unittest.TestCase):
 
     def test_full_image_scan_retries_weak_detections_at_recovery_threshold(self):
         image = np.zeros((100, 100, 3), np.uint8)
-        with patch("vehicle_ai.plate_image.find_plate_boxes") as find:
+        with patch("vehicle_ai.image.plate_reader.find_plate_boxes") as find:
             find.side_effect = lambda _model, _image, _size, confidence: (
                 [([10, 20, 90, 50], .04)] if confidence == .01 else []
             )
@@ -199,8 +199,8 @@ class PlateImageTests(unittest.TestCase):
         image = cv2.resize(self.sharp_scene(), (800, 600), interpolation=cv2.INTER_NEAREST)
 
         with (
-            patch("vehicle_ai.plate_image._full_image_plates", return_value=[]),
-            patch("vehicle_ai.plate_image._tiled_image_plates",
+            patch("vehicle_ai.image.plate_reader._full_image_plates", return_value=[]),
+            patch("vehicle_ai.image.plate_reader._tiled_image_plates",
                   return_value=[((20, 80, 160, 120), .1, None)]) as tiled,
         ):
             options = normalize_options({"scene_tiles": "true"})
@@ -215,7 +215,7 @@ class PlateImageTests(unittest.TestCase):
     def test_low_confidence_full_image_fallback_is_held_for_review(self):
         config = PipelineConfig(vehicle_weights="test")
         models = {"config": config, "plate": _Plate(), "recognizer": _Recognizer()}
-        with patch("vehicle_ai.plate_image._full_image_plates", return_value=[
+        with patch("vehicle_ai.image.plate_reader._full_image_plates", return_value=[
             ((20, 80, 160, 120), .04, None),
         ]):
             result = analyze_image(
@@ -235,8 +235,8 @@ class PlateImageTests(unittest.TestCase):
         image = cv2.resize(self.sharp_scene(), (800, 600), interpolation=cv2.INTER_NEAREST)
 
         with (
-            patch("vehicle_ai.plate_image._full_image_plates", return_value=[]),
-            patch("vehicle_ai.plate_image._tiled_image_plates",
+            patch("vehicle_ai.image.plate_reader._full_image_plates", return_value=[]),
+            patch("vehicle_ai.image.plate_reader._tiled_image_plates",
                   return_value=[((20, 80, 160, 120), .1, None)]) as tiled,
         ):
             result = analyze_image(image, models, normalize_options({}), preview="none")
@@ -264,7 +264,7 @@ class PlateImageTests(unittest.TestCase):
     def test_scene_ocr_with_unverified_format_is_not_auto_accepted(self):
         config = PipelineConfig(vehicle_weights="test", min_plate_sharpness=0)
         models = {"config": config, "plate": _Plate(), "recognizer": _UnverifiedRecognizer()}
-        with patch("vehicle_ai.plate_image._full_image_plates", return_value=[
+        with patch("vehicle_ai.image.plate_reader._full_image_plates", return_value=[
             ((20, 80, 160, 120), .9, None),
         ]):
             result = analyze_image(self.sharp_scene(), models, normalize_options({}), preview="none")
@@ -412,7 +412,7 @@ class PlateImageTests(unittest.TestCase):
             (self.sharp_scene(), (10, 10, 30, 80), 0),
             (np.zeros((150, 150, 3), np.uint8), (10, 10, 120, 50), 1),
         ]:
-            with patch("vehicle_ai.plate_image._full_image_plates", return_value=[(box, .9, None)]):
+            with patch("vehicle_ai.image.plate_reader._full_image_plates", return_value=[(box, .9, None)]):
                 result = analyze_image(image, models, normalize_options({}), preview="none")
             self.assertEqual(result["summary"]["plates_detected"], detected)
             self.assertEqual(result["summary"]["plates_accepted"], 0)
@@ -421,7 +421,7 @@ class PlateImageTests(unittest.TestCase):
 
 class PlateWebTests(unittest.TestCase):
     def test_stream_delivers_first_result_before_processing_second_image(self):
-        with patch("vehicle_ai.plate_image.recognize_image", side_effect=lambda *_: {}) as recognize:
+        with patch("vehicle_ai.image.plate_reader.recognize_image", side_effect=lambda *_: {}) as recognize:
             response = self.client.post("/api/plate/recognize", headers={"Accept": "application/x-ndjson"},
                                         data={"image": [(BytesIO(b"a"), "a.jpg"), (BytesIO(b"b"), "b.jpg")]},
                                         buffered=False)
@@ -451,7 +451,7 @@ class PlateWebTests(unittest.TestCase):
     def test_image_endpoint_does_not_touch_video_session_or_store(self):
         payload = {"results": [{"filename": "car.jpg", "vehicles": [], "annotated": "",
                                 "summary": {"vehicles": 0, "plates_detected": 0, "plates_accepted": 0}}]}
-        with patch("vehicle_ai.plate_image.recognize_image", return_value=payload["results"][0]) as recognizer:
+        with patch("vehicle_ai.image.plate_reader.recognize_image", return_value=payload["results"][0]) as recognizer:
             response = self.client.post("/api/plate/recognize", data={
                 "image": (BytesIO(b"image-bytes"), "car.jpg"),
             })
@@ -468,7 +468,7 @@ class PlateWebTests(unittest.TestCase):
                 "vehicles": 0, "plates_detected": 0, "plates_accepted": 0,
             }}
 
-        with patch("vehicle_ai.plate_image.recognize_image", side_effect=fake_recognize) as recognizer:
+        with patch("vehicle_ai.image.plate_reader.recognize_image", side_effect=fake_recognize) as recognizer:
             response = self.client.post("/api/plate/recognize", data={
                 "image": [
                     (BytesIO(b"first"), "dataset/first.jpg"),
@@ -484,7 +484,7 @@ class PlateWebTests(unittest.TestCase):
         self.assertEqual(recognizer.call_count, 2)
 
     def test_invalid_upload_is_rejected_without_inference(self):
-        with patch("vehicle_ai.plate_image.recognize_image") as recognizer:
+        with patch("vehicle_ai.image.plate_reader.recognize_image") as recognizer:
             response = self.client.post("/api/plate/recognize", data={
                 "image": (BytesIO(b"video"), "clip.mp4"),
             })
@@ -493,7 +493,7 @@ class PlateWebTests(unittest.TestCase):
         self.assertEqual(self.client.post("/api/plate/recognize", data={}).status_code, 400)
 
     def test_image_endpoint_requests_crop_only_when_selected(self):
-        with patch("vehicle_ai.plate_image.recognize_image", return_value={}) as recognizer:
+        with patch("vehicle_ai.image.plate_reader.recognize_image", return_value={}) as recognizer:
             response = self.client.post("/api/plate/recognize", data={
                 "image": (BytesIO(b"image"), "car.jpg"),
                 "preview": "crop",

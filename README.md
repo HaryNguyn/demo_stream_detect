@@ -61,15 +61,28 @@ Output phải là thư mục mới. CLI lưu JSONL/ảnh độc lập với data
 
 ```text
 app.py                 Web nhận diện Flask, cổng 8000
-src/vehicle_ai/web.py   API, tác vụ nền, Stop, xuất CSV
-src/vehicle_ai/web_static/ HTML/CSS/JavaScript
-src/vehicle_ai/        Core, web, database và công cụ dữ liệu/train/evaluation
+src/vehicle_ai/        Package chính, chia theo tầng (xem bên dưới)
 configs/              Cấu hình pipeline và lớp nhãn
 models/               Trọng số và thông tin nguồn
 data/                 Video, ảnh, nhãn đã duyệt, ROI
 runtime/              Ảnh bằng chứng, báo cáo đánh giá và kết quả chạy (không nằm trong git)
 scripts/, tests/      Công cụ kiểm tra và kiểm thử
 docs/                 Hướng dẫn và báo cáo
+```
+
+`src/vehicle_ai/` chia theo tầng. Tầng trên được import tầng dưới, không làm ngược lại:
+
+```text
+Tầng 4  web/           Flask: API, tác vụ nền, Stop, CSV (app.py) và giao diện static/
+        cli/           Lệnh vehicle-ai (main.py)
+Tầng 3  events/        Gộp track cùng biển (recorder.py), ghi ảnh bằng chứng (evidence_files.py)
+        persistence/   SQLite cho web (sqlite.py), JSONL cho CLI (experiment.py)
+Tầng 2  video/         Đọc nguồn và điều phối: capture, ip_camera, playback, session, pipeline
+        image/         Nhận diện biển trên ảnh tĩnh cho trang /plate (plate_reader.py)
+Tầng 1  recognition/   Model AI: inference, overlay, ocr, crnn, loader
+Tầng 0  core/          Nghiệp vụ thuần: domain, consensus, aggregation, plate_format, roi, quality, evidence
+        setting/       Cấu hình và môi trường: settings, config, hardware, read_log
+Offline ml/            Dữ liệu, huấn luyện, đánh giá, đo đạc: datasets, training, evaluation, ...
 ```
 
 Các checkout `third_party` và archive bên ngoài đã được xóa; thông tin nguồn

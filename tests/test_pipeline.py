@@ -8,15 +8,15 @@ from unittest.mock import MagicMock, Mock, patch
 
 import numpy as np
 
-from vehicle_ai import capture as sources
-from vehicle_ai.aggregation import Vehicle
-from vehicle_ai.capture import open_capture, stream_source
-from vehicle_ai.config import PipelineConfig, SPEED_PRESETS, apply_speed_preset
-from vehicle_ai.inference import add_vehicle_sample
-from vehicle_ai.ip_camera import build_rtsp_url, looks_like_web_page, mask_url, validate_stream_url
-from vehicle_ai.pipeline import analyze_video
-from vehicle_ai.playback import PlaybackProgress, realtime_frames
-from vehicle_ai.web_models import prepare_models
+from vehicle_ai.video import capture as sources
+from vehicle_ai.core.aggregation import Vehicle
+from vehicle_ai.video.capture import open_capture, stream_source
+from vehicle_ai.setting.config import PipelineConfig, SPEED_PRESETS, apply_speed_preset
+from vehicle_ai.recognition.inference import add_vehicle_sample
+from vehicle_ai.video.ip_camera import build_rtsp_url, looks_like_web_page, mask_url, validate_stream_url
+from vehicle_ai.video.pipeline import analyze_video
+from vehicle_ai.video.playback import PlaybackProgress, realtime_frames
+from vehicle_ai.recognition.loader import prepare_models
 
 
 class IpCameraUrlTests(unittest.TestCase):
@@ -124,7 +124,7 @@ class PlaybackTests(unittest.TestCase):
 
         capture.read.side_effect = read
         preview = Mock()
-        with patch("vehicle_ai.playback.monotonic", side_effect=lambda: clock[0]):
+        with patch("vehicle_ai.video.playback.monotonic", side_effect=lambda: clock[0]):
             rows = list(realtime_frames(capture, 25, 1, .04, preview))
         self.assertEqual(rows, [(0, "first")])
         preview.assert_called_once_with(1, 1, "first")
@@ -179,9 +179,9 @@ class PipelineStopTests(unittest.TestCase):
         session.finalize.return_value = []
         stats = {}
         with (
-            patch("vehicle_ai.pipeline.YOLO"),
-            patch("vehicle_ai.pipeline.RecognitionSession", return_value=session),
-            patch("vehicle_ai.pipeline.open_capture", return_value=capture),
+            patch("vehicle_ai.video.pipeline.YOLO"),
+            patch("vehicle_ai.video.pipeline.RecognitionSession", return_value=session),
+            patch("vehicle_ai.video.pipeline.open_capture", return_value=capture),
         ):
             session.tracks = {}
             analyze_video(
@@ -206,9 +206,9 @@ class PipelineStopTests(unittest.TestCase):
         session.finalize.return_value = [{"Track ID": 1}]
         callback = Mock()
         with (
-            patch("vehicle_ai.pipeline.YOLO"),
-            patch("vehicle_ai.pipeline.RecognitionSession", return_value=session),
-            patch("vehicle_ai.pipeline.open_capture", return_value=capture),
+            patch("vehicle_ai.video.pipeline.YOLO"),
+            patch("vehicle_ai.video.pipeline.RecognitionSession", return_value=session),
+            patch("vehicle_ai.video.pipeline.open_capture", return_value=capture),
         ):
             rows = analyze_video(
                 "video.mp4", "test", "model.pt", on_event=callback,
@@ -221,7 +221,7 @@ class PipelineStopTests(unittest.TestCase):
         capture.read.assert_called_once()
 
     def test_stop_before_loading(self):
-        with patch("vehicle_ai.pipeline.YOLO") as detector:
+        with patch("vehicle_ai.video.pipeline.YOLO") as detector:
             self.assertEqual(analyze_video("v", "c", "m", should_stop=lambda: True), [])
             detector.assert_not_called()
 
@@ -249,9 +249,9 @@ class SpeedPresetTests(unittest.TestCase):
 
     def test_ui_speed_preset_is_applied_to_models(self):
         with (
-            patch("vehicle_ai.web_models.load_config", return_value=PipelineConfig(vehicle_weights="v")),
-            patch("vehicle_ai.inference.optional_yolo", return_value=None),
-            patch("vehicle_ai.model_loader.load_recognizer", return_value=None),
+            patch("vehicle_ai.recognition.loader.load_config", return_value=PipelineConfig(vehicle_weights="v")),
+            patch("vehicle_ai.recognition.inference.optional_yolo", return_value=None),
+            patch("vehicle_ai.recognition.loader.load_recognizer", return_value=None),
         ):
             config, _, _, _ = prepare_models({"mode": "yaml", "speed_preset": "fast"})
         self.assertEqual(config.detector_imgsz, 416)
@@ -259,7 +259,7 @@ class SpeedPresetTests(unittest.TestCase):
         self.assertEqual(config.preview_fps, 12)
 
     def test_manual_ui_plate_confidence_is_independent_and_configurable(self):
-        with patch("vehicle_ai.inference.optional_yolo", return_value=None):
+        with patch("vehicle_ai.recognition.inference.optional_yolo", return_value=None):
             config, _, _, _ = prepare_models({
                 "mode": "manual", "vehicle_weights": "v", "plate_confidence": "0.1",
             })
@@ -271,7 +271,7 @@ class EvidenceEncodingTests(unittest.TestCase):
     def test_full_evidence_list_skips_worse_encodes(self):
         vehicle = Vehicle(0, candidate_limit=2)
         image = np.full((40, 80, 3), 90, np.uint8)
-        with patch("vehicle_ai.inference.encode_crop", side_effect=lambda item: {"ok": True}) as encoder:
+        with patch("vehicle_ai.recognition.inference.encode_crop", side_effect=lambda item: {"ok": True}) as encoder:
             for frame_idx, score in enumerate((0.9, 0.8, 0.1)):
                 add_vehicle_sample(vehicle, image, score, 3200, 6400, frame_idx)
             self.assertEqual(encoder.call_count, 2)
@@ -298,9 +298,9 @@ class DetectorStrideTests(unittest.TestCase):
         session.feed.return_value = []
         session.finalize.return_value = []
         with (
-            patch("vehicle_ai.pipeline.YOLO"),
-            patch("vehicle_ai.pipeline.RecognitionSession", return_value=session),
-            patch("vehicle_ai.pipeline.open_capture", return_value=capture),
+            patch("vehicle_ai.video.pipeline.YOLO"),
+            patch("vehicle_ai.video.pipeline.RecognitionSession", return_value=session),
+            patch("vehicle_ai.video.pipeline.open_capture", return_value=capture),
         ):
             analyze_video("video.mp4", "test", "model.pt",
                           config=PipelineConfig(vehicle_weights="v", detector_frame_stride=2))
@@ -312,7 +312,7 @@ class DetectorStrideTests(unittest.TestCase):
 
 class ReviewFixTests(unittest.TestCase):
     def test_one_doubtful_character_rejects_the_read(self):
-        from vehicle_ai.ocr import inspect_predictions
+        from vehicle_ai.recognition.ocr import inspect_predictions
         self.assertTrue(inspect_predictions([{"rec_text": "29A12345", "rec_score": .9}])["accepted"])
         weak = inspect_predictions([{"rec_text": "29A12345", "rec_score": .9, "min_char_score": .2}])
         self.assertFalse(weak["accepted"])
@@ -333,7 +333,7 @@ class ReviewFixTests(unittest.TestCase):
                 sources.WebStreamCapture("web://--exec=calc")
 
     def test_csv_safe_neutralises_formulas(self):
-        from vehicle_ai.web import csv_safe
+        from vehicle_ai.web.app import csv_safe
         self.assertEqual(csv_safe("=1+1"), "'=1+1")
         self.assertEqual(csv_safe("1 · cam.mp4"), "1 · cam.mp4")
         self.assertEqual(csv_safe(3), 3)

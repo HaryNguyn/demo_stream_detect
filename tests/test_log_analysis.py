@@ -1,6 +1,6 @@
 import unittest
 
-from vehicle_ai.log_analysis import (
+from vehicle_ai.ml.log_analysis import (
     analyze_events, analyze_scans, compare_metrics, format_comparison,
     format_events_summary,
 )
@@ -113,7 +113,7 @@ class LogAnalysisTests(unittest.TestCase):
         import json
         import tempfile
         from pathlib import Path
-        from vehicle_ai.log_analysis import load_run_info
+        from vehicle_ai.ml.log_analysis import load_run_info
 
         with tempfile.TemporaryDirectory() as folder:
             events = Path(folder) / "events.jsonl"
