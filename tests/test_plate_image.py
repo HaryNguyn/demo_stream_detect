@@ -1,6 +1,8 @@
 """Still-image recognition page: isolated HTTP routes and core logic."""
 import base64
 from io import BytesIO
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
@@ -435,6 +437,12 @@ class PlateWebTests(unittest.TestCase):
     def setUp(self):
         self.store = EventStoreStub()
         self.client = create_app(self.store).test_client()
+        # Read logs go to a temporary folder, not the real runtime/read_logs the dashboard shows.
+        logs = tempfile.TemporaryDirectory()
+        self.addCleanup(logs.cleanup)
+        home = patch("vehicle_ai.setting.read_log.project_dir", return_value=Path(logs.name))
+        home.start()
+        self.addCleanup(home.stop)
 
     def test_page_and_config_are_available(self):
         response = self.client.get("/plate")

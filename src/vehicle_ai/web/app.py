@@ -808,6 +808,113 @@ def create_app(store=None, *, bind_host=None):
     def plate_page():
         return app.send_static_file("plate.html")
 
+    @app.get("/dashboard")
+    def dashboard_page():
+        return app.send_static_file("dashboard.html")
+
+    def dashboard_data(run, source=None):
+        """Statistics of one image run and one video source (newest of each by default)."""
+        from ..ml import dashboard as stats
+        from ..setting.settings import project_dir
+
+        logs = project_dir() / "runtime" / "read_logs"
+        runs = stats.image_runs(logs)
+        run = run or (runs[0]["run_id"] if runs else None)
+        image = None
+        if run:
+            rows = stats.read_rows(logs / f"{run}.jsonl")
+            truth_path = logs / f"{run}.truth.json"
+            labels = json.loads(truth_path.read_text(encoding="utf-8")) if truth_path.is_file() else []
+            image = {"run_id": run, "truth_labels": len(labels),
+                     **stats.image_summary(rows, stats.match_truth(rows, labels))}
+        events = unique_results(store.recent(1000))
+        cameras = list(dict.fromkeys(str(event.get("Camera") or "") for event in events))
+        sources = [{"key": stats.source_key(camera), "name": camera,
+                    "vehicles": sum(1 for event in events if str(event.get("Camera") or "") == camera)}
+                   for camera in cameras]
+        chosen = next((item for item in sources if item["key"] == source), sources[0] if sources else None)
+        scans = stats.read_rows(logs / stats.VIDEO_LOG)
+        video = {"source": chosen and chosen["key"], "truth": None}
+        if chosen:
+            events = [event for event in events if str(event.get("Camera") or "") == chosen["name"]]
+            # Camera labels look like "1 · file.mp4"; scans log the file name.
+            filename = chosen["name"].split(" · ", 1)[-1]
+            scans = [scan for scan in scans if scan.get("filename") == filename] or scans
+            answers = video_truths(logs).get(chosen["key"])
+            if answers:
+                video["truth"] = {"labels": len(answers), **stats.video_accuracy(events, answers)}
+        video.update(stats.video_summary(scans, events))
+        return {"runs": runs, "image": image, "video": video, "sources": sources}
+
+    def video_truths(logs):
+        from ..ml.dashboard import VIDEO_TRUTH
+
+        path = logs / VIDEO_TRUTH
+        try:
+            return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+        except (OSError, ValueError):
+            return {}
+
+    @app.get("/api/dashboard")
+    def dashboard_api():
+        from ..ml.dashboard import valid_run_id
+
+        requested = request.args.get("run")
+        run = valid_run_id(requested) if requested else None
+        if requested and run is None:
+            return jsonify(error="Mã lượt chạy không hợp lệ."), 400
+        return jsonify(dashboard_data(run, request.args.get("source")))
+
+    @app.post("/api/dashboard/video-truth")
+    def dashboard_video_truth():
+        """Save the answer Excel (PLATE_NUMBER, optional TIME_STAMP_IN) for one video source."""
+        from zipfile import BadZipFile
+
+        from ..ml.dashboard import VIDEO_TRUTH, source_key
+        from ..ml.excel_truth import read_excel_truth
+        from ..setting.settings import project_dir
+
+        source = request.args.get("source", "")
+        cameras = {source_key(str(event.get("Camera") or "")) for event in unique_results(store.recent(1000))}
+        if source not in cameras:
+            return jsonify(error="Không tìm thấy nguồn video trong kết quả hiện có."), 404
+        upload = request.files.get("file")
+        if not upload or Path(upload.filename or "").suffix.lower() != ".xlsx":
+            return jsonify(error="Hãy chọn tệp Excel .xlsx."), 400
+        try:
+            labels = read_excel_truth(upload.stream)
+        except (ValueError, BadZipFile, KeyError) as error:
+            return jsonify(error=str(error)), 400
+        logs = project_dir() / "runtime" / "read_logs"
+        truths = video_truths(logs)
+        truths[source] = labels
+        logs.mkdir(parents=True, exist_ok=True)
+        (logs / VIDEO_TRUTH).write_text(json.dumps(truths, ensure_ascii=False), encoding="utf-8")
+        return jsonify(dashboard_data(None, source))
+
+    @app.post("/api/dashboard/truth")
+    def dashboard_truth():
+        """Save Excel ground truth (PLATE_NUMBER + FILENAME or TICKET_ID) for an image run."""
+        from zipfile import BadZipFile
+
+        from ..ml.dashboard import valid_run_id
+        from ..ml.excel_truth import read_excel_truth
+        from ..setting.settings import project_dir
+
+        run = valid_run_id(request.args.get("run"))
+        logs = project_dir() / "runtime" / "read_logs"
+        if run is None or not (logs / f"{run}.jsonl").is_file():
+            return jsonify(error="Không tìm thấy lượt chạy ảnh."), 404
+        upload = request.files.get("file")
+        if not upload or Path(upload.filename or "").suffix.lower() != ".xlsx":
+            return jsonify(error="Hãy chọn tệp Excel .xlsx."), 400
+        try:
+            labels = read_excel_truth(upload.stream)
+        except (ValueError, BadZipFile, KeyError) as error:
+            return jsonify(error=str(error)), 400
+        (logs / f"{run}.truth.json").write_text(json.dumps(labels, ensure_ascii=False), encoding="utf-8")
+        return jsonify(dashboard_data(run))
+
     @app.post("/api/plate/truth")
     def excel_truth():
         from ..ml.excel_truth import read_excel_truth

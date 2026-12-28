@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Vehicle AI · Thống kê đọc biển</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/dashboard.js" defer></script>
+</head>
+<body>
+<header><span class="logo">VA</span><div><h1>Thống kê đọc biển</h1><p>Tỉ lệ đọc, tỉ lệ chính xác, độ tin cậy và tốc độ đọc</p></div><nav class="nav"><a class="action" href="/">Nhận diện video</a><a class="action" href="/plate">Nhận diện từ ảnh</a><a class="action" href="/camera">Cấu hình camera</a><span class="badge">LOCAL</span></nav></header>
+<main class="dash">
+  <section class="panel dash-section" aria-labelledby="image-title">
+    <div class="dash-head">
+      <h2 id="image-title">Nhận diện từ ảnh</h2>
+      <div class="dash-tools">
+        <label>Lượt chạy<select id="run"></select></label>
+        <label>Nhãn chuẩn Excel (PLATE_NUMBER + FILENAME hoặc TICKET_ID)<input id="truth" type="file" accept=".xlsx"></label>
+        <button id="refresh" type="button">Làm mới</button>
+      </div>
+    </div>
+    <p id="image-status" class="dash-note" role="status"></p>
+    <div class="dash-tiles">
+      <article class="dash-tile"><h3>Tỉ lệ đọc</h3><p class="dash-value" id="read-rate">—</p><p class="dash-sub" id="read-sub"></p></article>
+      <article class="dash-tile"><h3>Tỉ lệ chính xác</h3><p class="dash-value" id="accuracy">—</p><p class="dash-sub" id="accuracy-sub"></p></article>
+      <article class="dash-tile"><h3>Độ tin cậy trung bình</h3><p class="dash-value" id="confidence">—</p><p class="dash-sub" id="confidence-sub"></p></article>
+      <article class="dash-tile"><h3>Tốc độ đọc trung bình</h3><p class="dash-value" id="speed">—</p><p class="dash-sub" id="speed-sub"></p></article>
+    </div>
+    <div id="outcome" class="dash-outcome" hidden>
+      <h3>Kết quả so với nhãn chuẩn</h3>
+      <div class="dash-bar" id="outcome-bar" role="img"></div>
+      <ul class="dash-legend" id="outcome-legend"></ul>
+    </div>
+    <details id="mistakes-box" class="dash-mistakes" hidden>
+      <summary id="mistakes-title">Ảnh đọc sai hoặc chưa đọc</summary>
+      <table>
+        <thead><tr><th>Ảnh</th><th>Biển chuẩn</th><th>Đọc được</th><th>Điểm OCR</th><th>Kết quả</th></tr></thead>
+        <tbody id="mistakes"></tbody>
+      </table>
+    </details>
+  </section>
+
+  <section class="panel dash-section" aria-labelledby="video-title">
+    <div class="dash-head">
+      <h2 id="video-title">Phân tích video</h2>
+      <div class="dash-tools">
+        <label>Nguồn video<select id="source"></select></label>
+        <label>Đáp án Excel của video (cột PLATE_NUMBER)<input id="video-truth" type="file" accept=".xlsx"></label>
+      </div>
+    </div>
+    <p id="video-status" class="dash-note" role="status"></p>
+    <div class="dash-tiles">
+      <article class="dash-tile"><h3>Tỉ lệ đúng trên đáp án</h3><p class="dash-value" id="v-recall">—</p><p class="dash-sub" id="v-recall-sub">Tải đáp án Excel để tính</p></article>
+      <article class="dash-tile"><h3>Độ chính xác khi đọc</h3><p class="dash-value" id="v-precision">—</p><p class="dash-sub" id="v-precision-sub"></p></article>
+      <article class="dash-tile"><h3>Tỉ lệ biển đã chốt</h3><p class="dash-value" id="v-confirmed">—</p><p class="dash-sub" id="v-confirmed-sub"></p></article>
+      <article class="dash-tile"><h3>Độ tin cậy trung bình</h3><p class="dash-value" id="v-confidence">—</p><p class="dash-sub">Điểm OCR cao nhất của biển mỗi xe</p></article>
+      <article class="dash-tile"><h3>Tốc độ xử lý</h3><p class="dash-value" id="v-speed">—</p><p class="dash-sub" id="v-speed-sub"></p></article>
+    </div>
+    <div id="v-outcome" class="dash-outcome" hidden>
+      <h3>Kết quả so với đáp án</h3>
+      <div class="dash-bar" id="v-outcome-bar" role="img"></div>
+      <ul class="dash-legend" id="v-outcome-legend"></ul>
+    </div>
+    <details id="v-mistakes-box" class="dash-mistakes" hidden>
+      <summary id="v-mistakes-title">Xe đọc sai, ngoài đáp án hoặc bị sót</summary>
+      <table>
+        <thead><tr><th>Biển đáp án</th><th>Đọc được</th><th>Thời điểm</th><th>Trạng thái</th><th>Kết quả</th></tr></thead>
+        <tbody id="v-mistakes"></tbody>
+      </table>
+    </details>
+  </section>
+</main>
+</body>
+</html>

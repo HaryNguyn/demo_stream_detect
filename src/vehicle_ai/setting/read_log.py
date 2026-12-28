@@ -58,7 +58,12 @@ def logged_read(batch, filename, recognize, *, input_kind="auto"):
         result = recognize()
         record.update(status="ok", route=result.get("input_route"), width=result.get("width"),
                       height=result.get("height"), timings_ms=result.get("timings_ms", {}),
-                      summary=result.get("summary", {}))
+                      summary=result.get("summary", {}),
+                      # Text and score of each plate, for the dashboard's accuracy and confidence.
+                      plates=[{"text": item.get("plate_text") or "",
+                               "score": round(float(item.get("plate_score") or 0), 4),
+                               "accepted": bool(item.get("accepted"))}
+                              for item in result.get("vehicles") or [] if item.get("plate_text")])
         return result
     except Exception as error:
         record.update(status="error", error_type=type(error).__name__, error=str(error))
