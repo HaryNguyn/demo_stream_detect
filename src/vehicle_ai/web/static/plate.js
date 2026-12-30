@@ -188,6 +188,7 @@ let runStarted = null;
 let runElapsed = 0;
 let truth = new Map();
 let orderedTruth = null;
+let ticketTruth = null;  // Excel with TICKET_ID: images are named "<TICKET_ID>_....jpg"
 let page = 0;
 let loadingTruth = false;
 let previewUrl;
@@ -222,7 +223,18 @@ function readTruth(text) {
   return entries;
 }
 
+const ticketOf = (name) => name.replace(/\.[^.]+$/, "").split("_")[0];
 function applyTruth() {
+  if (ticketTruth) {
+    let matched = 0;
+    for (const item of queue) {
+      item.expected = ticketTruth.get(ticketOf(item.basename)) || null;
+      if (item.expected) matched += 1;
+    }
+    $("#truth-status").textContent = `Đã ghép ${matched}/${queue.length} ảnh theo TICKET_ID`
+      + ` (Excel có ${ticketTruth.size} dòng).`;
+    return;
+  }
   if (orderedTruth) {
     const sorted = [...queue].sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
     const matches = sorted.length === orderedTruth.length;
@@ -845,12 +857,16 @@ $("#truth-file").addEventListener("change", async (event) => {
   try {
     const file = input.files[0];
     orderedTruth = null;
+    ticketTruth = null;
     if (file && /\.xlsx$/i.test(file.name)) {
       const data = new FormData();
       data.append("file", file);
       const {rows} = await json("/api/plate/truth", {method: "POST", body: data});
       if (rows[0]?.filename) {
         truth = new Map(rows.map((row) => [pathKey(row.filename), row]));
+      } else if (rows.some((row) => row.ticket_id)) {
+        truth = new Map();
+        ticketTruth = new Map(rows.filter((row) => row.ticket_id).map((row) => [row.ticket_id, row]));
       } else {
         truth = new Map();
         orderedTruth = rows;
@@ -858,10 +874,11 @@ $("#truth-file").addEventListener("change", async (event) => {
     } else {
       truth = file ? readTruth(await file.text()) : new Map();
     }
-    status.textContent = file ? `${file.name} · ${truth.size} nhãn` : "";
+    status.textContent = file ? `${file.name} · ${ticketTruth ? ticketTruth.size : truth.size} nhãn` : "";
   } catch (error) {
     input.value = "";
     orderedTruth = null;
+    ticketTruth = null;
     truth = new Map();
     status.textContent = error.message;
   } finally {

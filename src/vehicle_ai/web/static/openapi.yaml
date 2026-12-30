@@ -205,3 +205,43 @@ paths:
       responses:
         '200': {description: Danh sách nhãn trong trường rows.}
         '400': {description: Tệp Excel không hợp lệ.}
+  /api/dashboard:
+    get:
+      tags: [Thống kê]
+      summary: Tỉ lệ đọc, tỉ lệ chính xác, độ tin cậy và tốc độ của một lượt ảnh và một nguồn video
+      parameters:
+        - {name: run, in: query, schema: {type: string, format: uuid}, description: Lượt chạy ảnh; mặc định lượt mới nhất.}
+        - {name: source, in: query, schema: {type: string}, description: Mã nguồn video (trường key trong sources); mặc định nguồn mới nhất.}
+      responses:
+        '200': {description: 'Các trường runs, image, video và sources; video.truth có khi nguồn đã có đáp án.'}
+        '400': {description: Mã lượt chạy không hợp lệ.}
+  /api/dashboard/truth:
+    post:
+      tags: [Thống kê]
+      summary: Lưu nhãn chuẩn Excel (PLATE_NUMBER + FILENAME hoặc TICKET_ID) cho một lượt chạy ảnh
+      parameters:
+        - {name: run, in: query, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema: {type: object, required: [file], properties: {file: {type: string, format: binary}}}
+      responses:
+        '200': {description: Thống kê sau khi chấm theo nhãn chuẩn.}
+        '400': {description: Tệp Excel không hợp lệ.}
+        '404': {description: Không tìm thấy lượt chạy ảnh.}
+  /api/dashboard/video-truth:
+    post:
+      tags: [Thống kê]
+      summary: Lưu đáp án Excel (PLATE_NUMBER, tùy chọn TIME_STAMP_IN) cho một nguồn video
+      parameters:
+        - {name: source, in: query, required: true, schema: {type: string}, description: Mã nguồn video từ GET /api/dashboard.}
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema: {type: object, required: [file], properties: {file: {type: string, format: binary}}}
+      responses:
+        '200': {description: 'Thống kê có video.truth: đúng, đọc sai, ngoài đáp án, bị sót.'}
+        '400': {description: Tệp Excel không hợp lệ.}
+        '404': {description: Không tìm thấy nguồn video trong kết quả hiện có.}

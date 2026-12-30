@@ -48,7 +48,8 @@ class SQLiteEventStore:
 
     @staticmethod
     def _metadata(event):
-        meta = {k: event.get(k, "") for k in ("Camera", "Xe ID", "Loại xe", "Hãng", "Biển số")}
+        # run_key: the analysis that found the vehicle; the page seeks only in that video.
+        meta = {k: event.get(k, "") for k in ("Camera", "Xe ID", "Loại xe", "Hãng", "Biển số", "run_key")}
         meta.update({k: event.get(k, 0) for k in (
             "Track ID", "Xuất hiện (giây)", "Kết thúc (giây)", "Điểm hãng", "Điểm biển",
         )})

@@ -396,6 +396,8 @@ class ConfidenceEvaluationTests(unittest.TestCase):
             event_id = store.append({"Camera": "c", "Biển số": "29A12345", "Kết thúc (giây)": 1})["event_id"]
             store.update_metadata(event_id, {"Camera": "c", "Biển số": "29A12345", "Kết thúc (giây)": 9})
             self.assertEqual(store.get(event_id)["Kết thúc (giây)"], 9)
+            run = store.append({"Camera": "c", "Biển số": "30A12345", "run_key": "r:1"})
+            self.assertEqual(store.get(run["event_id"])["run_key"], "r:1")  # the page seeks by it
             self.assertIsNone(store.get("missing"))
 
     def test_displayed_plate_is_the_confirmed_plate(self):

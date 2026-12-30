@@ -5,6 +5,7 @@ import io
 import json
 import logging
 import re
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -118,6 +119,7 @@ def create_app(store=None, *, bind_host=None):
     def run(sources, options, max_seconds, temporary):
         batch = run_id()
         encoder = None
+        record_pool = None
         update(_job_started=perf_counter())
         outcome = "error"
         error_message = ""
@@ -142,7 +144,9 @@ def create_app(store=None, *, bind_host=None):
                                                  else {"fast": 4}.get(preset, 1))
             file_config.preview_fps = min(config.preview_fps, 4)
             scan_files = options.get("file_mode", "scan") == "scan"
-            if (preset == "auto" and config.device == "cpu"
+            # "fast" keeps the same per-frame bounds, so it is never slower than "auto" on
+            # realtime/camera sources (its own preset reads plates at 640 px, 2 cars a frame).
+            if (preset in ("auto", "fast") and config.device == "cpu"
                     and (not scan_files or any(is_url for _, _, is_url in sources))):
                 # The latest-frame queue already sheds stale frames. Keep every
                 # new frame eligible and bound the expensive per-track work.
@@ -199,12 +203,27 @@ def create_app(store=None, *, bind_host=None):
                 if current is not None:
                     current.add(snapshot)
 
-            def event_ready(row):
-                recorder.record(row)
+            def record_event(row):
+                try:
+                    recorder.record(row)
+                except Exception:
+                    log.exception("Không lưu được sự kiện xe %s", row.get("Biển số") or row.get("Track ID"))
+                    return
                 counts = {"confirmed": 0, "low": 0}
                 for result in recorder.recorded.values():
                     counts["low" if result.get("confidence_status") == "low" else "confirmed"] += 1
                 update(result_counts=counts, filter_stats=dict(recorder.stats))
+
+            # Saving evidence images and the DB row runs beside the analysis: on the analysis
+            # thread a finished vehicle stalled the detector, and realtime playback then dropped
+            # frames (a car passing during that stall never got a track).
+            record_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="event-record")
+
+            def event_ready(row):
+                # Which analysis of which source found it: a seek is only valid in that video.
+                with lock:
+                    row["run_key"] = state.get("run_key")
+                record_pool.submit(record_event, row)
 
             def diagnostic_ready(info):
                 update(diagnostic={
@@ -229,6 +248,7 @@ def create_app(store=None, *, bind_host=None):
                 update(camera=camera, source_index=index, source_count=len(sources), frame=0, total=0,
                        **({"video_path": str(source)} if not is_url else {}),
                        diagnostic={}, is_file_source=not is_url, live_preview=not scan,
+                       run_key=f"{batch}:{index}",
                        roi=(file_config if scan else config).roi,
                        _scan_started=source_started if scan else None, _scan_finished=None)
                 if is_url:
@@ -283,6 +303,8 @@ def create_app(store=None, *, bind_host=None):
         except Exception as error:
             error_message = f"{type(error).__name__}: {error}"
         finally:
+            if record_pool is not None:
+                record_pool.shutdown(wait=True)  # every vehicle is saved before the outcome
             if encoder is not None:
                 encoder.close()  # publish the last frame before reporting the outcome
             with lock:
@@ -541,7 +563,10 @@ def create_app(store=None, *, bind_host=None):
                 for kind in ("detected", "plate")
             }
             row.pop("images", None)
-        return jsonify(rows)
+        # The page polls this list; an unchanged list costs a 304 instead of the whole body.
+        response = jsonify(rows)
+        response.add_etag()
+        return response.make_conditional(request)
 
     @app.get("/api/events.csv")
     def export_csv():
@@ -754,7 +779,7 @@ def create_app(store=None, *, bind_host=None):
             stop_requested.clear()
             state.update(status="running", frame=0, total=0, error="", revision=0)
             state.update(_job_started=None, _job_finished=None, _scan_started=None, _scan_finished=None)
-            state.update(diagnostic={}, source_index=0, source_count=len(uploads) + bool(url))
+            state.update(diagnostic={}, source_index=0, source_count=len(uploads) + bool(url), run_key=None)
             state["result_counts"] = {"confirmed": 0, "low": 0}
             state["filter_stats"] = {}
             state["video_path"] = None

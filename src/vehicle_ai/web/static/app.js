@@ -8,6 +8,11 @@ function syncStreamDuration() {
   sourceForm.elements.max_seconds.disabled = !hasStream;
 }
 let eventsSignature = "", revision = -1;
+let canSeek = false, seekRun = "";
+// The result list is fetched every second only while an analysis runs; when idle every
+// EVENTS_IDLE_MS. The server answers 304 when nothing changed (ETag), so nothing is re-parsed.
+const EVENTS_IDLE_MS = 5000;
+let eventsTag = "", eventsFetchedAt = 0, lastStatus = "";
 let submitting = false;
 let playbackRequested = false;
 let playbackSource = "";
@@ -80,12 +85,40 @@ let _videoDetach  = [];      // teardown fns for current video listeners
  * Seek the video to `seconds` and pause.
  * The 'pause' event fires → scheduleDetect() → captureAndAnalyze().
  */
+let pendingSeek = null;  // seconds to seek to once a just-opened player has loaded
 function seekToVehicle(seconds) {
   const video = $('#playback');
-  if (!video || video.hidden) return;
-  video.currentTime = Math.max(0, seconds - 0.5);
+  if (!video) return;
+  // The first frame the vehicle was detected in, so its box is on screen when the player stops.
+  const target = Math.max(0, seconds);
+  if (video.hidden) {
+    // After a scan the player stays closed until asked for: open it, then seek on load.
+    if ($('#open-playback').hidden) return;
+    pendingSeek = target;
+    $('#open-playback').click();
+    if (video.readyState >= 1) applyPendingSeek(video);
+    return;
+  }
+  video.currentTime = target;
   video.pause();
   video.scrollIntoView({behavior: 'smooth', block: 'nearest'});
+}
+function applyPendingSeek(video) {
+  if (pendingSeek === null) return;
+  video.currentTime = pendingSeek;
+  pendingSeek = null;
+  video.pause();
+  video.scrollIntoView({behavior: 'smooth', block: 'nearest'});
+}
+/** Seek buttons work only for vehicles of the video the server holds, once it can be replayed. */
+function updateSeekButtons(canSeek, run) {
+  for (const button of document.querySelectorAll('.btn-seek')) {
+    // The same file analysed twice has the same name; only the latest analysis has this timeline.
+    const same = Boolean(run) && button.dataset.run === run;
+    button.disabled = !(canSeek && same);
+    button.title = !same ? "Xe này thuộc lượt phân tích trước; chỉ tua được xe của lượt gần nhất"
+      : canSeek ? "Mở video và tua đến lúc xe xuất hiện" : "Xem được khi video đang phát hoặc đã quét xong";
+  }
 }
 
 /**
@@ -287,6 +320,7 @@ function switchToVideoPlayer(hasVideo) {
           video.muted = true;
           video.play().catch(() => {});
         }
+        applyPendingSeek(video);
       };
       $('#playback-src').src = '/api/video?t=' + Date.now();
       video.load();
@@ -393,7 +427,7 @@ function renderEvents(rows) {
     // ── Seek button ──────────────────────────────────────────────────────────
     const appear = Number(row["Xuất hiện (giây)"] || 0);
     const seekBtn = node("button", `▶ Xem @ ${appear.toFixed(1)}s`, "btn-seek");
-    seekBtn.title = "Tua video đến thời điểm xe xuất hiện rồi detect";
+    seekBtn.dataset.run = row.run_key || "";
     seekBtn.onclick = () => seekToVehicle(appear);
     meta.append(seekBtn);
     // ────────────────────────────────────────────────────────────────────────
@@ -453,6 +487,16 @@ function renderEvents(rows) {
   }
 }
 
+/** The result list, or null when it has not changed since the last fetch (HTTP 304). */
+async function fetchEvents() {
+  const response = await fetch("/api/events", {cache: "no-store",
+    headers: eventsTag ? {"If-None-Match": eventsTag} : {}});
+  eventsFetchedAt = Date.now();
+  if (response.status === 304) return null;
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  eventsTag = response.headers.get("ETag") || "";
+  return response.json();
+}
 async function json(url, options) {
   const response = await fetch(url, options);
   if (!response.ok) {
@@ -497,10 +541,14 @@ async function loadCameraSource() {
 }
 async function refresh() {
   try {
-    const [status, rows] = await Promise.all([json("/api/status"), json("/api/events")]);
+    const status = await json("/api/status");
     const busy = submitting || ["running", "stopping"].includes(status.status);
+    const changed = status.status !== lastStatus;
+    lastStatus = status.status;
+    const rows = busy || changed || Date.now() - eventsFetchedAt >= EVENTS_IDLE_MS ? await fetchEvents() : null;
     if (!submitting) {
-      $("#status").textContent = status.status === "running" && status.is_file_source
+      $("#status").textContent = !busy && videoInput.files.length ? pickedHint()
+        : status.status === "running" && status.is_file_source
         ? (status.live_preview ? "Đang phát và nhận diện theo thời gian thực" : "Đang quét toàn bộ video") : labels[status.status];
     }
     $("#start").disabled = videoInput.disabled = busy;
@@ -542,6 +590,8 @@ async function refresh() {
     const hasVideo = canReplay && playbackRequested;
     $("#open-playback").hidden = !canReplay || hasVideo;
     $("#open-playback").textContent = "Xem lại video đã quét";
+    seekRun = status.run_key || "";
+    canSeek = canReplay;
     $("#screen-wrap").hidden = status.is_file_source && !status.live_preview && !hasVideo;
     switchToVideoPlayer(hasVideo);
     if (hasVideo) {
@@ -586,7 +636,8 @@ async function refresh() {
       if (!live.running) live.start();
       $("#frame").hidden = false; $("#empty").hidden = true;
     }
-    renderEvents(rows);
+    if (rows) renderEvents(rows);
+    updateSeekButtons(canSeek, seekRun);
   } catch (error) { $("#error").textContent = `Không kết nối được máy chủ: ${error.message}`; }
   finally { setTimeout(refresh, 1000); }
 }
@@ -686,10 +737,17 @@ roiCanvas.onclick = event => {
 };
 $("#roi-undo").onclick = () => { roiPoints.pop(); paintRoi(); };
 $("#draw-roi").onchange = prepareRoi;
+// Choosing a file only prepares it: the analysis starts when "Phân tích video" is pressed.
 videoInput.onchange = () => {
   prepareRoi();
-  if (videoInput.files.length && !$("#draw-roi").checked) startAnalysis();
+  if (videoInput.files.length && !submitting) {
+    $("#error").textContent = "";
+    $("#status").textContent = pickedHint();
+  }
 };
+function pickedHint() {
+  return `Đã chọn ${videoInput.files.length} video · bấm ▶ Phân tích video để bắt đầu`;
+}
 sourceForm.onsubmit = (event) => {
   event.preventDefault();
   startAnalysis();

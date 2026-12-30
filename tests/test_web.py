@@ -4,6 +4,8 @@ import csv
 import json
 import os
 import tempfile
+import threading
+import time
 import unittest
 from io import BytesIO, StringIO
 from pathlib import Path
@@ -94,6 +96,17 @@ class LocalWebTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/status").json["status"], "idle")
         self.assertEqual(self.client.get("/api/events").json, [])
         self.assertEqual(self.client.get("/api/frame").status_code, 404)
+
+    def test_unchanged_event_list_answers_not_modified(self):
+        first = self.client.get("/api/events")
+        tag = first.headers["ETag"]
+        again = self.client.get("/api/events", headers={"If-None-Match": tag})
+        self.assertEqual(again.status_code, 304)
+        self.assertEqual(again.get_data(), b"")
+        self.store.append({"Biển số": "29E52578", "Camera": "1 · a.mp4", "Track ID": 1})
+        changed = self.client.get("/api/events", headers={"If-None-Match": tag})
+        self.assertEqual(changed.status_code, 200)
+        self.assertNotEqual(changed.headers["ETag"], tag)
 
     def test_analyze_frame_uses_plate_detector_confidence(self):
         with patch("vehicle_ai.web.app.Thread") as thread:
@@ -563,6 +576,38 @@ class LocalWebTests(unittest.TestCase):
         self.assertEqual(tracks["frame"], 3)
         self.assertEqual(tracks["tracks"]["3"]["type"], "Ô tô con")  # ASCII-escaped in the header
         self.assertTrue(body.startswith(b"\xff\xd8"))
+
+    def test_events_are_saved_beside_the_analysis_and_carry_the_run(self):
+        with patch("vehicle_ai.web.app.Thread") as thread:
+            self.client.post("/api/analyze", data={"url": "rtsp://test"})
+        run = thread.call_args.kwargs["target"]
+        saved = []
+
+        def record(row):
+            time.sleep(0.05)  # a slow save must not hold the analysis back
+            saved.append((dict(row), threading.current_thread().name))
+
+        def analyze(*args, **kwargs):
+            kwargs["on_event"]({"Biển số": "29A12345", "Track ID": 1})
+            self.assertEqual(saved, [])  # the analysis thread did not wait for the save
+
+        with (
+            patch("vehicle_ai.recognition.loader.prepare_models", return_value=(PipelineConfig(vehicle_weights="v"), None, None, None)),
+            patch("vehicle_ai.video.capture.stream_source", return_value=("test", "test")),
+            patch("vehicle_ai.video.pipeline.analyze_video", side_effect=analyze),
+            patch("vehicle_ai.web.app.EvidenceRecorder") as recorder,
+        ):
+            recorder.return_value.record.side_effect = record
+            recorder.return_value.recorded = {}
+            recorder.return_value.stats = {}
+            run(*thread.call_args.kwargs["args"])
+        status = self.client.get("/api/status").json
+        self.assertEqual(status["status"], "done")
+        self.assertEqual(len(saved), 1)  # saved before the outcome was reported
+        row, thread_name = saved[0]
+        self.assertTrue(thread_name.startswith("event-record"))
+        self.assertTrue(status["run_key"].endswith(":1"))
+        self.assertEqual(row["run_key"], status["run_key"])
 
     def test_evidence_download_and_path_boundary(self):
         event = self.store.append({"Track ID": 1, "Biển số": "29A12345"})
