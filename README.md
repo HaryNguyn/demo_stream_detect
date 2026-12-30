@@ -109,6 +109,19 @@ Mỗi lần build, script chạy chính `VehicleAI.exe --check-build` trước k
 2. Nếu cần cấu hình riêng, đặt `.env` cạnh `VehicleAI.exe`. Nếu dùng nguồn stream, cài FFmpeg trên máy đích và thêm vào `PATH`.
 3. Chạy `VehicleAI\VehicleAI.exe`, giữ cửa sổ chương trình mở và truy cập <http://127.0.0.1:8000>. Kiểm tra trạng thái tại <http://127.0.0.1:8000/api/status>. Nhấn `Ctrl+C` trong cửa sổ chương trình để dừng.
 
+### Bản Windows một file: `VehicleAI_Setup.exe`
+
+```powershell
+.\build.ps1 -Portable
+```
+
+Ngoài ZIP, script tạo **`dist\VehicleAI_Setup.exe`**: thư mục ứng dụng được nhúng vào một launcher nhỏ (`packaging\launcher.cs`, biên dịch bằng `csc.exe` có sẵn trong .NET Framework 4 của Windows; không cần cài thêm gì).
+
+- Lần đầu bấm, launcher cài vào `%LOCALAPPDATA%\VehicleAI` (không cần quyền admin), tạo lối tắt **Vehicle AI** trên Desktop, rồi mở ứng dụng. Trình duyệt tự mở <http://127.0.0.1:8000> khi server sẵn sàng; cửa sổ console hiện log server trực tiếp như khi chạy `VehicleAI.exe`; đóng cửa sổ (hoặc `Ctrl+C`) là dừng ứng dụng.
+- Những lần sau mở ngay. Bản Setup mới hơn tự cập nhật: giữ nguyên `runtime\` (database, ảnh bằng chứng, log) và `.env`. Hãy đóng Vehicle AI đang chạy trước khi cập nhật.
+- Đặt `.env` riêng vào `%LOCALAPPDATA%\VehicleAI\.env`. Gỡ cài đặt: xóa thư mục đó và lối tắt (xóa cả dữ liệu).
+- Bản chưa ký số: lần đầu Windows SmartScreen có thể cảnh báo, chọn **More info → Run anyway**.
+
 ### Gói Python: wheel (`.whl`)
 
 Trên Windows, script dùng `.venv312` nếu có, nếu không sẽ gọi `py -3.12`:

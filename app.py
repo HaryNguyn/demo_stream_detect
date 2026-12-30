@@ -29,6 +29,31 @@ def disable_windows_speed_throttling():
     ))
 
 
+def server_running(port):
+    import socket
+
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+            return True
+    except OSError:
+        return False
+
+
+def open_browser_when_ready(url, port, timeout=180):
+    """Open the page once the server answers; the models load in the meantime."""
+    import threading
+    import time
+    import webbrowser
+
+    def wait():
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline and not server_running(port):
+            time.sleep(0.5)
+        webbrowser.open(url)
+
+    threading.Thread(target=wait, name="open-browser", daemon=True).start()
+
+
 def main():
     if getattr(sys, "frozen", False):
         os.chdir(Path(sys.executable).parent)
@@ -56,7 +81,18 @@ def main():
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--no-cpu-check", action="store_true",
                         help="Bỏ đo tốc độ CPU lúc khởi động; tier chọn theo số nhân.")
+    parser.add_argument("--no-browser", action="store_true",
+                        help="Bản đóng gói: không tự mở trình duyệt.")
     args = parser.parse_args()
+    if getattr(sys, "frozen", False) and not args.no_browser:
+        # Started from the shortcut: show the page. A second start only opens the page.
+        url = f"http://127.0.0.1:{args.port}/"
+        if server_running(args.port):
+            import webbrowser
+
+            webbrowser.open(url)
+            return
+        open_browser_when_ready(url, args.port)
     import logging
 
     from vehicle_ai.setting.hardware import start_profile_job
